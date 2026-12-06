@@ -53,8 +53,17 @@ const extract = async (pdfDoc, pageNumber) => {
     charCount += item.str.trim().length;
     const m = Util.transform(viewport.transform, item.transform);
     const fontSize = Math.hypot(m[2], m[3]);
-    // Upright text only: rotated or sheared runs can't be edited as a horizontal line
-    if (fontSize < 1 || Math.abs(m[1]) > fontSize * 0.3 || Math.abs(m[2]) > fontSize * 0.3) continue;
+    // Upright, left-to-right text only. m is the run's matrix on screen (viewport applied,
+    // so page rotation is already included): m[0] > 0 means it reads left to right, m[3] < 0
+    // means glyphs point up (y is down on screen). Anything else can't be edited as a
+    // horizontal line: sideways or sheared text, and also upside-down text, which is what an
+    // unrotated-content page with /Rotate 180 produces. That text runs right to left from
+    // its start point, so adding the width to x would put the line off the wrong side.
+    if (
+      fontSize < 1 ||
+      m[0] <= 0 || m[3] >= 0 ||
+      Math.abs(m[1]) > fontSize * 0.3 || Math.abs(m[2]) > fontSize * 0.3
+    ) continue;
     items.push({ str: item.str, x: m[4], y: m[5], w: item.width, fontSize, fontName: item.fontName });
   }
 

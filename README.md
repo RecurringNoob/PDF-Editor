@@ -118,7 +118,7 @@ This is required by [MuPDF.js](https://github.com/ArtifexSoftware/mupdf.js), whi
 
 ### Known limitations
 
-- Text editing is per line: no paragraph reflow, and rotated or skewed text isn't editable yet. Images can't be edited.
+- Text editing is per line: no paragraph reflow, and rotated, skewed, mirrored or upside-down text isn't editable yet (it is left alone, and the app says why). Images can't be edited.
 - Replacement text uses a similar built-in font, so it can differ slightly from the original typeface.
 - On scans, edits paint over the old text with the sampled paper colour, which is invisible on plain backgrounds but can show on textured ones.
 - OCR quality depends on scan quality (aim for 300 dpi) and language; handwriting is not supported. Review recognized text before relying on it.
@@ -160,10 +160,9 @@ Tests live in `tests/` and run in Node with [Vitest](https://vitest.dev):
 - `annotationsReducer`, `useAnnotations`: the history/selection state machine, and the React hook around it (run in jsdom).
 - `geometry`, `annotations`: hit testing, path simplification, how drags become shapes.
 - `textLines`: grouping pdf.js text runs into editable lines (pdf.js is stubbed, as it needs a browser).
+- `rotation`: the real pdf.js (its Node build) and the real MuPDF together on pages rotated 0/90/180/270, for text that appears upright and text that doesn't.
 - `export`: builds real PDFs with pdf-lib and inspects the written content stream (transforms, vector shapes, text, the invisible OCR layer, cover rules).
 - `redact`: runs the real MuPDF WASM to prove the editor's coordinates find and remove exactly the intended text, including on pages with an offset CropBox.
-
-Tests marked `it.fails` document a known bug: they pass while the bug exists and fail once it is fixed, which is your cue to remove the `.fails`.
 
 CI (`.github/workflows/ci.yml`) runs lint, tests and the production build on Node 20 and 22 for every push to `main` and every pull request.
 

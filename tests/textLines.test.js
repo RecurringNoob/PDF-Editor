@@ -101,15 +101,38 @@ describe('getNativeLines', () => {
     expect(getNativeLines(doc, 1)).toBe(getNativeLines(doc, 1));
   });
 
-  // Found while writing these tests, not fixed yet. A page with /Rotate 180 maps text
-  // right-to-left: the run STARTS at x=540 and extends LEFT, but extract() adds the
-  // width to the right, so x1 lands at 620 on a 612pt page. The hover box, hit test and
-  // MuPDF removal range are then all wrong. `it.fails` keeps CI green while the bug
-  // exists and turns red when it is fixed, which is the prompt to delete the `.fails`.
-  it.fails('KNOWN BUG: keeps lines on the page for 180-degree rotated pages', async () => {
-    const upsideDown = [-1, 0, 0, 1, 612, 0];
-    const [line] = await linesOf([run('Hello', 72, 700, { width: 80 })], { viewport: upsideDown });
-    expect(line.x1).toBeLessThanOrEqual(612);
+  // Page rotation. The matrices below are what real pdf.js produces for a 612x792 page
+  // (checked against pdfjs-dist; see rotation.test.js, which runs the real library).
+  describe('rotated pages', () => {
+    const ROTATE_180 = [-1, 0, 0, 1, 612, 0];
+
+    it('keeps text that APPEARS upright on a /Rotate 180 page (content drawn pre-rotated)', async () => {
+      const item = { str: 'Hello', width: 95.4, fontName: 'f1', transform: [-12, 0, 0, -12, 300, 400] };
+      const [line] = await linesOf([item], { viewport: ROTATE_180 });
+      expect(line).toMatchObject({ text: 'Hello', x0: 312, baseline: 400, fontSize: 12 });
+      expect(line.x1).toBeCloseTo(407.4);
+    });
+
+    it('does not offer upside-down text for editing (an unrotated-content /Rotate 180 page)', async () => {
+      // This used to be accepted, and the line box was placed on the wrong side of the
+      // run's start point (it runs right-to-left from x=312, so it spans 217..312, not
+      // 312..407), which broke the hover box, the click target and text removal.
+      const item = run('Hello', 300, 400, { width: 95.4 });
+      const info = await getNativeLines(makeDoc([item], { viewport: ROTATE_180 }), 1);
+      expect(info.lines).toEqual([]);
+      expect(info.charCount).toBe(5);            // still real text, so not mistaken for a scan
+      expect(isScannedPage(info)).toBe(false);
+    });
+
+    it('does not offer horizontally mirrored text', async () => {
+      const mirrored = { str: 'Hello', width: 30, fontName: 'f1', transform: [-12, 0, 0, 12, 300, 400] };
+      expect(await linesOf([mirrored])).toEqual([]); // unrotated page
+    });
+
+    it('still lets a page mix editable and non-editable runs', async () => {
+      const lines = await linesOf([run('Normal', 72, 700), { ...run('Flipped', 72, 650), transform: [-12, 0, 0, 12, 72, 650] }]);
+      expect(lines.map((l) => l.text)).toEqual(['Normal']);
+    });
   });
 });
 
