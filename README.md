@@ -26,11 +26,11 @@ src/
 │   └── ui/             # ColorPicker, Slider, PageNavigator
 ├── hooks/              # Custom React hooks
 │   ├── usePDF.js           # Document, page and zoom state
-│   ├── useAnnotations.js   # Annotation state management
-│   ├── useHistory.js       # Undo/redo functionality
+│   ├── useAnnotations.js   # Annotations, selection and undo/redo (wraps the reducer)
 │   ├── useOCR.js           # OCR state, progress and results per page
 │   └── usePageLines.js     # Editable text lines of the current page (native or OCR)
 ├── utils/              # Utility functions
+│   ├── annotationsReducer.js # Pure reducer: annotations + selection + history in one state
 │   ├── geometry.js         # Hit testing, path simplification, arrow geometry
 │   ├── annotations.js      # Builds annotation objects from gestures
 │   ├── pdf.js              # Loading + cancellable off-screen page rendering
@@ -65,8 +65,7 @@ src/
 ### Custom Hooks
 
 - **usePDF**: Manages the loaded document, current page and zoom
-- **useAnnotations**: Handles annotation CRUD operations and selection
-- **useHistory**: Implements undo/redo functionality with state snapshots
+- **useAnnotations**: Annotations, selection and undo/redo, backed by one pure reducer (`utils/annotationsReducer.js`). Every change records its own history entry, so there is no separate "save state" step to forget; undo/redo clear the selection, and typing an edited line back to its original text removes the edit.
 
 ### Utilities
 
@@ -158,6 +157,7 @@ npm run lint
 
 Tests live in `tests/` and run in Node with [Vitest](https://vitest.dev):
 
+- `annotationsReducer`, `useAnnotations`: the history/selection state machine, and the React hook around it (run in jsdom).
 - `geometry`, `annotations`: hit testing, path simplification, how drags become shapes.
 - `textLines`: grouping pdf.js text runs into editable lines (pdf.js is stubbed, as it needs a browser).
 - `export`: builds real PDFs with pdf-lib and inspects the written content stream (transforms, vector shapes, text, the invisible OCR layer, cover rules).

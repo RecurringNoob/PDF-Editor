@@ -6,7 +6,6 @@ import PropertiesPanel from './components/layout/PropertiesPanel';
 import Canvas from './components/canvas/Canvas';
 import { usePDF } from './hooks/usePDF';
 import { useAnnotations } from './hooks/useAnnotations';
-import { useHistory } from './hooks/useHistory';
 import { useOCR } from './hooks/useOCR';
 import { usePageLines } from './hooks/usePageLines';
 import { getNativeLines, isScannedPage } from './utils/textLines';
@@ -39,20 +38,22 @@ const App = () => {
     clearError,
   } = usePDF();
 
-  // Annotation management
+  // Annotations, selection and undo/redo: one reducer, so every change is
+  // recorded in history automatically.
   const {
     annotations,
     selectedId,
+    canUndo,
+    canRedo,
     addAnnotation,
-    updateAnnotation,
-    deleteAnnotation,
+    editText,
+    deleteSelected: handleDeleteSelected,
     selectAnnotation,
     deselectAnnotation,
-    setAnnotations,
+    undo: handleUndo,
+    redo: handleRedo,
+    reset: resetAnnotations,
   } = useAnnotations(currentPage);
-
-  // History management
-  const { canUndo, canRedo, saveState, undo, redo, clearHistory } = useHistory();
 
   // OCR + editable text lines for the current page
   const ocr = useOCR(pdfDoc);
@@ -89,13 +90,11 @@ const App = () => {
     async (file) => {
       const loaded = await loadFile(file);
       if (loaded) {
-        setAnnotations([]);
-        deselectAnnotation();
-        clearHistory();
+        resetAnnotations();
         setNotice(null);
       }
     },
-    [loadFile, setAnnotations, deselectAnnotation, clearHistory]
+    [loadFile, resetAnnotations]
   );
 
   const handleToolChange = useCallback(
@@ -105,50 +104,6 @@ const App = () => {
     },
     [deselectAnnotation]
   );
-
-  const handleAnnotationCreate = useCallback(
-    (annotationData) => {
-      saveState(annotations);
-      addAnnotation(annotationData);
-    },
-    [annotations, saveState, addAnnotation]
-  );
-
-  // Re-editing a line: setting its text back to the original simply removes the edit
-  const handleAnnotationUpdate = useCallback(
-    (id, newText) => {
-      const target = annotations.find((a) => a.id === id);
-      if (!target || newText === target.text) return;
-      saveState(annotations);
-      if (newText === target.oldText) deleteAnnotation(id);
-      else updateAnnotation(id, { text: newText });
-    },
-    [annotations, saveState, updateAnnotation, deleteAnnotation]
-  );
-
-  const handleDeleteSelected = useCallback(() => {
-    if (selectedId == null) return;
-    saveState(annotations);
-    deleteAnnotation(selectedId);
-  }, [selectedId, annotations, saveState, deleteAnnotation]);
-
-  const handleUndo = useCallback(() => {
-    const previous = undo(annotations);
-    if (previous) {
-      setAnnotations(previous);
-      deselectAnnotation();
-    }
-  }, [annotations, undo, setAnnotations, deselectAnnotation]);
-
-  const handleRedo = useCallback(() => {
-    // Note: no saveState() here - redo() already moves the current state onto the
-    // undo stack, and saveState() would wipe the rest of the redo stack.
-    const next = redo(annotations);
-    if (next) {
-      setAnnotations(next);
-      deselectAnnotation();
-    }
-  }, [annotations, redo, setAnnotations, deselectAnnotation]);
 
   // Keyboard shortcuts. The listener is registered once and reads the latest
   // handlers through a ref, so it can never act on stale state.
@@ -315,8 +270,8 @@ const App = () => {
           annotations={annotations}
           selectedAnnotationId={selectedId}
           onAnnotationSelect={(id) => (id == null ? deselectAnnotation() : selectAnnotation(id))}
-          onAnnotationCreate={handleAnnotationCreate}
-          onAnnotationUpdate={handleAnnotationUpdate}
+          onAnnotationCreate={addAnnotation}
+          onAnnotationUpdate={editText}
           onNotice={setNotice}
           lines={pageLines.lines}
           emptyReason={pageLines.emptyReason}

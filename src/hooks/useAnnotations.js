@@ -1,46 +1,49 @@
-import { useState, useCallback } from 'react';
+import { useReducer, useCallback, useMemo } from 'react';
+import { annotationsReducer, initialState } from '../utils/annotationsReducer';
 
 let nextId = 1;
 
 /**
- * Annotation state. Annotations are kept in one immutable array (all pages);
- * every update produces a new array and reuses unchanged annotation objects, so
- * undo/redo snapshots share structure and cost almost nothing.
+ * Annotations (all pages), the current selection, and undo/redo.
+ *
+ * All state lives in one reducer (utils/annotationsReducer.js), so every change
+ * is recorded in history automatically and every function returned here is stable
+ * between renders apart from `addAnnotation`, which follows the current page.
  */
 export const useAnnotations = (currentPage) => {
-  const [annotations, setAnnotations] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [state, dispatch] = useReducer(annotationsReducer, initialState);
 
   const addAnnotation = useCallback(
     (annotationData) => {
+      // The id is made here, not in the reducer, which has to be pure
       const annotation = { id: nextId++, page: currentPage, ...annotationData };
-      setAnnotations((prev) => [...prev, annotation]);
+      dispatch({ type: 'add', annotation });
       return annotation.id;
     },
     [currentPage]
   );
 
-  const updateAnnotation = useCallback((id, patch) => {
-    setAnnotations((prev) => prev.map((ann) => (ann.id === id ? { ...ann, ...patch } : ann)));
-  }, []);
-
-  const deleteAnnotation = useCallback((id) => {
-    setAnnotations((prev) => prev.filter((ann) => ann.id !== id));
-    setSelectedId((prev) => (prev === id ? null : prev));
-  }, []);
-
-  const selectAnnotation = useCallback((id) => setSelectedId(id), []);
-  const deselectAnnotation = useCallback(() => setSelectedId(null), []);
+  const actions = useMemo(
+    () => ({
+      updateAnnotation: (id, patch) => dispatch({ type: 'update', id, patch }),
+      editText: (id, text) => dispatch({ type: 'editText', id, text }),
+      deleteAnnotation: (id) => dispatch({ type: 'delete', id }),
+      deleteSelected: () => dispatch({ type: 'deleteSelected' }),
+      selectAnnotation: (id) => dispatch({ type: 'select', id }),
+      deselectAnnotation: () => dispatch({ type: 'deselect' }),
+      undo: () => dispatch({ type: 'undo' }),
+      redo: () => dispatch({ type: 'redo' }),
+      reset: () => dispatch({ type: 'reset' }),
+    }),
+    []
+  );
 
   return {
-    annotations,
-    selectedId,
+    annotations: state.present,
+    selectedId: state.selectedId,
+    canUndo: state.past.length > 0,
+    canRedo: state.future.length > 0,
     addAnnotation,
-    updateAnnotation,
-    deleteAnnotation,
-    selectAnnotation,
-    deselectAnnotation,
-    // Raw setter, used by undo/redo and when a new file is opened
-    setAnnotations,
+    ...actions,
   };
 };
