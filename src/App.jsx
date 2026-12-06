@@ -1,4 +1,5 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { X, ScanText } from 'lucide-react';
 import Header from './components/layout/Header';
 import Toolbar from './components/layout/Toolbar';
 import PropertiesPanel from './components/layout/PropertiesPanel';
@@ -6,184 +7,292 @@ import Canvas from './components/canvas/Canvas';
 import { usePDF } from './hooks/usePDF';
 import { useAnnotations } from './hooks/useAnnotations';
 import { useHistory } from './hooks/useHistory';
-import { useCanvasInteraction } from './hooks/useCanvasInteraction';
-import { mergeCanvasLayers, downloadAsImage, downloadAsPDF } from './utils/pdf';
-import { 
-  DEFAULT_COLORS, 
-  STROKE_WIDTH_LIMITS, 
-  FONT_SIZE_LIMITS, 
-  OPACITY_LIMITS 
+import { useOCR } from './hooks/useOCR';
+import { usePageLines } from './hooks/usePageLines';
+import { getNativeLines, isScannedPage } from './utils/textLines';
+import { exportAnnotatedPDF, exportPageAsImage, deriveFilename } from './utils/export';
+import {
+  DEFAULT_COLORS,
+  STROKE_WIDTH_LIMITS,
+  FONT_SIZE_LIMITS,
+  OPACITY_LIMITS,
+  OCR_LANGUAGES,
 } from './constants';
 
+const isTypingTarget = (el) =>
+  el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+
 const App = () => {
-  // PDF Management
+  // PDF management
   const {
     pdfDoc,
+    fileName,
     currentPage,
     totalPages,
     scale,
     isLoading,
-    isReady,
+    error: pdfError,
     loadFile,
-    renderPage,
-    nextPage,
-    previousPage,
+    goToPage,
     zoomIn,
     zoomOut,
+    clearError,
   } = usePDF();
 
-  // Annotation Management
+  // Annotation management
   const {
     annotations,
     selectedId,
     addAnnotation,
-    deleteSelected,
+    updateAnnotation,
+    deleteAnnotation,
     selectAnnotation,
     deselectAnnotation,
-    getCurrentPageAnnotations,
-    createFromDrawing,
-    createTextAnnotation,
     setAnnotations,
   } = useAnnotations(currentPage);
 
-  // History Management
-  const {
-    canUndo,
-    canRedo,
-    saveState,
-    undo,
-    redo,
-  } = useHistory();
+  // History management
+  const { canUndo, canRedo, saveState, undo, redo, clearHistory } = useHistory();
 
-  // Canvas Interaction
-  const {
-    registerCanvases,
-    findAnnotationAtPoint,
-    getCanvases,
-  } = useCanvasInteraction(annotations, currentPage);
+  // OCR + editable text lines for the current page
+  const ocr = useOCR(pdfDoc);
+  const pageLines = usePageLines(pdfDoc, currentPage, ocr.results[currentPage]);
 
-  // UI State
+  // UI state
   const [currentTool, setCurrentTool] = useState('select');
   const [showProperties, setShowProperties] = useState(true);
+  const [isExporting, setIsExporting] = useState(false);
+  const [notice, setNotice] = useState(null); // { type: 'error' | 'warning', text }
 
-  // Style State
+  // Style state
   const [selectedColor, setSelectedColor] = useState(DEFAULT_COLORS[1]);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTH_LIMITS.DEFAULT);
   const [fontSize, setFontSize] = useState(FONT_SIZE_LIMITS.DEFAULT);
   const [opacity, setOpacity] = useState(OPACITY_LIMITS.DEFAULT);
 
-  // Current style object for annotations
-  const currentStyle = {
-    color: selectedColor,
-    strokeWidth,
-    fontSize,
-    opacity,
+  const currentStyle = { color: selectedColor, strokeWidth, fontSize, opacity };
+
+  // Surface PDF loading errors (previously they were swallowed silently)
+  useEffect(() => {
+    if (pdfError) setNotice({ type: 'error', text: pdfError });
+  }, [pdfError]);
+
+  const showError = useCallback((text) => setNotice({ type: 'error', text }), []);
+
+  const dismissNotice = () => {
+    setNotice(null);
+    clearError();
   };
 
-  // Keyboard Shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
-        e.preventDefault();
-        handleDeleteSelected();
+  // ---- Handlers --------------------------------------------------------------
+  const handleFileUpload = useCallback(
+    async (file) => {
+      const loaded = await loadFile(file);
+      if (loaded) {
+        setAnnotations([]);
+        deselectAnnotation();
+        clearHistory();
+        setNotice(null);
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        handleUndo();
-      }
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
-        e.preventDefault();
-        handleRedo();
-      }
-    };
+    },
+    [loadFile, setAnnotations, deselectAnnotation, clearHistory]
+  );
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedId, canUndo, canRedo]);
+  const handleToolChange = useCallback(
+    (tool) => {
+      setCurrentTool(tool);
+      if (tool !== 'select') deselectAnnotation();
+    },
+    [deselectAnnotation]
+  );
 
-  // Handlers
-  const handleFileUpload = useCallback((file) => {
-    loadFile(file);
-    setAnnotations([]);
-    deselectAnnotation();
-  }, [loadFile, setAnnotations, deselectAnnotation]);
+  const handleAnnotationCreate = useCallback(
+    (annotationData) => {
+      saveState(annotations);
+      addAnnotation(annotationData);
+    },
+    [annotations, saveState, addAnnotation]
+  );
 
-  const handleToolChange = useCallback((tool) => {
-    setCurrentTool(tool);
-    if (tool !== 'select') {
-      deselectAnnotation();
-    }
-  }, [deselectAnnotation]);
-
-  const handleAnnotationSelect = useCallback((coords) => {
-    const annotation = findAnnotationAtPoint(coords.x, coords.y);
-    if (annotation) {
-      selectAnnotation(annotation.id);
-    } else {
-      deselectAnnotation();
-    }
-  }, [findAnnotationAtPoint, selectAnnotation, deselectAnnotation]);
-
-  const handleAnnotationCreate = useCallback((tool, startPos, endPos, path, style) => {
-    saveState(annotations);
-    
-    if (tool === 'text' && style.text) {
-      createTextAnnotation(startPos.x, startPos.y, style.text, style);
-    } else if (endPos) {
-      createFromDrawing(tool, startPos, endPos, path, style);
-    }
-  }, [annotations, saveState, createFromDrawing, createTextAnnotation]);
+  // Re-editing a line: setting its text back to the original simply removes the edit
+  const handleAnnotationUpdate = useCallback(
+    (id, newText) => {
+      const target = annotations.find((a) => a.id === id);
+      if (!target || newText === target.text) return;
+      saveState(annotations);
+      if (newText === target.oldText) deleteAnnotation(id);
+      else updateAnnotation(id, { text: newText });
+    },
+    [annotations, saveState, updateAnnotation, deleteAnnotation]
+  );
 
   const handleDeleteSelected = useCallback(() => {
-    if (selectedId) {
-      saveState(annotations);
-      deleteSelected();
-    }
-  }, [selectedId, annotations, saveState, deleteSelected]);
+    if (selectedId == null) return;
+    saveState(annotations);
+    deleteAnnotation(selectedId);
+  }, [selectedId, annotations, saveState, deleteAnnotation]);
 
   const handleUndo = useCallback(() => {
-    const previousState = undo(annotations);
-    if (previousState) {
-      setAnnotations(previousState);
+    const previous = undo(annotations);
+    if (previous) {
+      setAnnotations(previous);
       deselectAnnotation();
     }
   }, [annotations, undo, setAnnotations, deselectAnnotation]);
 
   const handleRedo = useCallback(() => {
-    const nextState = redo();
-    if (nextState) {
-      saveState(annotations);
-      setAnnotations(nextState);
+    // Note: no saveState() here - redo() already moves the current state onto the
+    // undo stack, and saveState() would wipe the rest of the redo stack.
+    const next = redo(annotations);
+    if (next) {
+      setAnnotations(next);
       deselectAnnotation();
     }
-  }, [annotations, redo, saveState, setAnnotations, deselectAnnotation]);
+  }, [annotations, redo, setAnnotations, deselectAnnotation]);
 
-  const handleDownloadImage = useCallback(() => {
-    const { pdf, overlay } = getCanvases();
-    if (!pdf || !overlay) return;
+  // Keyboard shortcuts. The listener is registered once and reads the latest
+  // handlers through a ref, so it can never act on stale state.
+  const shortcutHandlers = useRef({});
+  useEffect(() => {
+    shortcutHandlers.current = {
+      selectedId,
+      handleDeleteSelected,
+      handleUndo,
+      handleRedo,
+    };
+  });
 
-    const merged = mergeCanvasLayers(pdf, overlay);
-    downloadAsImage(merged, `page-${currentPage}.png`);
-  }, [currentPage, getCanvases]);
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (isTypingTarget(e.target)) return; // leave text fields alone
+      const { selectedId: sel, handleDeleteSelected: del, handleUndo: undoFn, handleRedo: redoFn } =
+        shortcutHandlers.current;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
 
-  const handleDownloadPDF = useCallback(() => {
-    const { pdf, overlay } = getCanvases();
-    if (!pdf || !overlay) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && sel != null) {
+        e.preventDefault();
+        del();
+      } else if (mod && key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        undoFn();
+      } else if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) {
+        e.preventDefault();
+        redoFn();
+      }
+    };
 
-    const merged = mergeCanvasLayers(pdf, overlay);
-    downloadAsPDF(merged, `edited-page-${currentPage}.pdf`);
-  }, [currentPage, getCanvases]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // ---- OCR ---------------------------------------------------------------------
+  const handleRunOcr = useCallback(
+    async (scope) => {
+      const wanted = scope === 'all' ? Array.from({ length: totalPages }, (_, i) => i + 1) : [currentPage];
+      const needOcr = [];
+      for (const page of wanted) {
+        if (ocr.results[page]) continue;
+        // Only scans need OCR; running it on real text would duplicate that text
+        if (isScannedPage(await getNativeLines(pdfDoc, page))) needOcr.push(page);
+      }
+      if (!needOcr.length) {
+        setNotice({
+          type: 'warning',
+          text: scope === 'all'
+            ? 'No pages need OCR: they already have selectable text or have been recognized.'
+            : 'This page already has selectable text or has been recognized.',
+        });
+        return;
+      }
+      setNotice(null);
+      const { errors } = await ocr.run(needOcr);
+      if (errors.length) showError(`OCR failed on ${errors[0]}`);
+    },
+    [pdfDoc, totalPages, currentPage, ocr, showError]
+  );
+
+  // ---- Export ------------------------------------------------------------------
+  const runExport = useCallback(async (task) => {
+    setIsExporting(true);
+    try {
+      const result = await task();
+      if (result?.warnings?.length) {
+        setNotice({ type: 'warning', text: result.warnings.join(' ') });
+      }
+    } catch (err) {
+      showError(`Export failed: ${err.message}`);
+    } finally {
+      setIsExporting(false);
+    }
+  }, [showError]);
+
+  const handleDownloadImage = useCallback(
+    () =>
+      runExport(() =>
+        exportPageAsImage({
+          pdfDoc,
+          pageNumber: currentPage,
+          annotations,
+          filename: deriveFilename(fileName, `page-${currentPage}`, 'png'),
+        })
+      ),
+    [runExport, pdfDoc, currentPage, annotations, fileName]
+  );
+
+  const handleDownloadPDF = useCallback(
+    () =>
+      runExport(() =>
+        exportAnnotatedPDF({
+          pdfDoc,
+          annotations,
+          ocrResults: ocr.results,
+          filename: deriveFilename(fileName, 'annotated', 'pdf'),
+        })
+      ),
+    [runExport, pdfDoc, annotations, ocr.results, fileName]
+  );
 
   return (
     <div className="flex flex-col h-screen bg-gray-900 text-white overflow-hidden font-sans">
       <Header
         scale={scale}
-        onZoomIn={zoomIn}
-        onZoomOut={zoomOut}
+        onZoomIn={() => zoomIn()}
+        onZoomOut={() => zoomOut()}
         onDownloadImage={handleDownloadImage}
         onDownloadPDF={handleDownloadPDF}
-        disabled={!pdfDoc}
+        disabled={!pdfDoc || isExporting}
+        isExporting={isExporting}
       />
+
+      {notice && (
+        <div
+          role="alert"
+          className={`flex items-start justify-between gap-4 px-6 py-2 text-sm shrink-0 ${
+            notice.type === 'error' ? 'bg-red-900/70 text-red-100' : 'bg-yellow-900/70 text-yellow-100'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button onClick={dismissNotice} aria-label="Dismiss message" className="shrink-0 opacity-80 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {pageLines.isScanned && !pageLines.hasOcr && !ocr.isRunning && (
+        <div className="flex items-center justify-between gap-4 px-6 py-2 text-sm shrink-0 bg-blue-900/60 text-blue-100" data-testid="scan-banner">
+          <span className="flex items-center gap-2">
+            <ScanText className="w-4 h-4 shrink-0" />
+            This page looks scanned: it has no selectable text. Run OCR to search and edit it.
+          </span>
+          <button
+            onClick={() => handleRunOcr('page')}
+            className="shrink-0 px-3 py-1 bg-blue-600 hover:bg-blue-500 rounded-md transition-colors"
+          >
+            Run OCR on this page
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-1 overflow-hidden">
         <Toolbar
@@ -197,29 +306,32 @@ const App = () => {
 
         <Canvas
           pdfDoc={pdfDoc}
+          currentPage={currentPage}
+          scale={scale}
           isLoading={isLoading}
           onFileUpload={handleFileUpload}
-          onRenderPage={renderPage}
+          onError={showError}
           currentTool={currentTool}
-          annotations={getCurrentPageAnnotations()}
+          annotations={annotations}
           selectedAnnotationId={selectedId}
-          onAnnotationSelect={handleAnnotationSelect}
+          onAnnotationSelect={(id) => (id == null ? deselectAnnotation() : selectAnnotation(id))}
           onAnnotationCreate={handleAnnotationCreate}
+          onAnnotationUpdate={handleAnnotationUpdate}
+          onNotice={setNotice}
+          lines={pageLines.lines}
+          emptyReason={pageLines.emptyReason}
+          linesLoading={pageLines.isLoading}
           currentStyle={currentStyle}
-          onCanvasReady={registerCanvases}
         />
 
         <PropertiesPanel
           showProperties={showProperties}
           onToggleProperties={() => setShowProperties(!showProperties)}
-          hasSelection={!!selectedId}
+          hasSelection={selectedId != null}
           onDeleteSelection={handleDeleteSelected}
           currentPage={currentPage}
           totalPages={totalPages}
-          onPageChange={(page) => {
-            if (page < currentPage) previousPage();
-            else if (page > currentPage) nextPage();
-          }}
+          onPageChange={goToPage}
           selectedColor={selectedColor}
           onColorChange={setSelectedColor}
           strokeWidth={strokeWidth}
@@ -228,6 +340,17 @@ const App = () => {
           onFontSizeChange={setFontSize}
           opacity={opacity}
           onOpacityChange={setOpacity}
+          ocr={{
+            languages: OCR_LANGUAGES,
+            language: ocr.language,
+            onLanguageChange: ocr.setLanguage,
+            isRunning: ocr.isRunning,
+            progress: ocr.progress,
+            recognizedPages: Object.keys(ocr.results).length,
+            onRunPage: () => handleRunOcr('page'),
+            onRunAll: () => handleRunOcr('all'),
+            onCancel: ocr.cancel,
+          }}
         />
       </div>
     </div>

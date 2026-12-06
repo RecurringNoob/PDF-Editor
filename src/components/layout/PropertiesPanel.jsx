@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings, Trash2 } from 'lucide-react';
+import { Settings, Trash2, ScanText } from 'lucide-react';
 import { DEFAULT_COLORS } from '../../constants';
 import ColorPicker from '../ui/ColorPicker';
 import Slider from '../ui/Slider';
@@ -28,6 +28,9 @@ const PropertiesPanel = ({
   onFontSizeChange,
   opacity,
   onOpacityChange,
+
+  // OCR (scanned pages)
+  ocr,
 }) => {
   return (
     <aside className="w-64 bg-gray-800 border-l border-gray-700 flex flex-col shrink-0 z-10">
@@ -65,6 +68,72 @@ const PropertiesPanel = ({
               totalPages={totalPages}
               onPageChange={onPageChange}
             />
+          )}
+
+          {/* OCR */}
+          {ocr && totalPages > 0 && (
+            <div className="space-y-2" data-testid="ocr-panel">
+              <h3 className="flex items-center gap-1.5 text-xs font-medium text-gray-400 uppercase tracking-wide">
+                <ScanText className="w-3.5 h-3.5" /> Scanned pages (OCR)
+              </h3>
+
+              {ocr.languages.length > 1 ? (
+                <select
+                  value={ocr.language}
+                  onChange={(e) => ocr.onLanguageChange(e.target.value)}
+                  disabled={ocr.isRunning}
+                  aria-label="OCR language"
+                  className="w-full bg-gray-700 text-sm rounded-md px-2 py-1.5 border border-gray-600"
+                >
+                  {ocr.languages.map((l) => (
+                    <option key={l.code} value={l.code}>{l.label}</option>
+                  ))}
+                </select>
+              ) : (
+                <p className="text-xs text-gray-500">Language: {ocr.languages[0].label}</p>
+              )}
+
+              {ocr.isRunning ? (
+                <div className="space-y-2">
+                  <div className="h-1.5 bg-gray-700 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-blue-500 transition-all"
+                      style={{ width: `${Math.round(((ocr.progress.index + ocr.progress.fraction) / ocr.progress.total) * 100)}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-gray-400" role="status">
+                    Recognizing page {ocr.progress.page} ({ocr.progress.index + 1} of {ocr.progress.total})…
+                  </p>
+                  <button
+                    onClick={ocr.onCancel}
+                    className="w-full px-3 py-1.5 text-sm bg-gray-700 hover:bg-gray-600 rounded-md transition-colors"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={ocr.onRunPage}
+                    className="px-2 py-1.5 text-xs bg-blue-600 hover:bg-blue-500 rounded-md transition-colors"
+                  >
+                    This page
+                  </button>
+                  <button
+                    onClick={ocr.onRunAll}
+                    className="px-2 py-1.5 text-xs bg-gray-700 hover:bg-gray-600 rounded-md transition-colors"
+                  >
+                    All pages
+                  </button>
+                </div>
+              )}
+
+              <p className="text-[10px] text-gray-500">
+                {ocr.recognizedPages > 0
+                  ? `Text recognized on ${ocr.recognizedPages} page${ocr.recognizedPages === 1 ? '' : 's'}. It is added to the exported PDF.`
+                  : 'Makes scanned pages searchable and editable.'}
+              </p>
+            </div>
           )}
 
           {/* Color Picker */}

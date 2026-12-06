@@ -3,7 +3,9 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(),
-    tailwindcss()
-  ],
+  plugins: [react(), tailwindcss()],
+  // MuPDF.js ships its own WASM and must not be pre-bundled by esbuild.
+  optimizeDeps: { exclude: ['mupdf'] },
+  build: { target: 'esnext' },
+  worker: { format: 'es' },
 })

@@ -10,6 +10,8 @@ A professional, modular PDF editor built with React that allows users to view, a
 - ↩️ **Undo/Redo**: Full history management
 - 💾 **Export**: Download as PNG images or annotated PDFs
 - 🎯 **Selection**: Select and delete annotations
+- 📝 **Edit existing text**: click a line of text, retype it, and the original is *removed* from the PDF (not just covered)
+- 🔍 **OCR for scanned pages**: recognizes text in the browser (Tesseract.js) so scans become searchable and editable; exported PDFs get an invisible text layer
 - ⌨️ **Keyboard Shortcuts**: Delete, Undo (Ctrl+Z), Redo (Ctrl+Y)
 
 ## Architecture
@@ -23,14 +25,21 @@ src/
 │   ├── canvas/         # Canvas, TextInput
 │   └── ui/             # ColorPicker, Slider, PageNavigator
 ├── hooks/              # Custom React hooks
-│   ├── usePDF.js           # PDF document management
+│   ├── usePDF.js           # Document, page and zoom state
 │   ├── useAnnotations.js   # Annotation state management
 │   ├── useHistory.js       # Undo/redo functionality
-│   └── useCanvasInteraction.js  # Canvas event handling
+│   ├── useOCR.js           # OCR state, progress and results per page
+│   └── usePageLines.js     # Editable text lines of the current page (native or OCR)
 ├── utils/              # Utility functions
-│   ├── geometry.js         # Geometric calculations
-│   ├── pdf.js             # PDF operations
-│   └── rendering.js        # Canvas rendering
+│   ├── geometry.js         # Hit testing, path simplification, arrow geometry
+│   ├── annotations.js      # Builds annotation objects from gestures
+│   ├── pdf.js              # Loading + cancellable off-screen page rendering
+│   ├── rendering.js        # Canvas drawing of annotations
+│   ├── export.js           # PDF export (text edits, annotations, OCR layer) and PNG export
+│   ├── textLines.js        # Finds editable lines of text via pdf.js
+│   ├── ocr.js              # Tesseract.js wrapper (lazy worker, local assets)
+│   ├── redact.js           # Removes original text with MuPDF.js (lazy; AGPL, see below)
+│   └── sampling.js         # Reads paper/ink colour from the rendered page
 ├── constants/          # Configuration and constants
 └── App.jsx             # Main application component
 ```
@@ -55,16 +64,17 @@ src/
 
 ### Custom Hooks
 
-- **usePDF**: Manages PDF document state, loading, rendering, and navigation
+- **usePDF**: Manages the loaded document, current page and zoom
 - **useAnnotations**: Handles annotation CRUD operations and selection
 - **useHistory**: Implements undo/redo functionality with state snapshots
-- **useCanvasInteraction**: Manages canvas references and hit detection
 
 ### Utilities
 
-- **geometry.js**: Geometric calculations (hit detection, distances, etc.)
-- **pdf.js**: PDF loading, rendering, and export operations
+- **geometry.js**: Hit detection, freehand path simplification, arrow geometry
+- **annotations.js**: One builder used for both the live preview and the committed shape
+- **pdf.js**: PDF loading and cancellable, double-buffered page rendering
 - **rendering.js**: Canvas rendering for annotations and previews
+- **export.js**: Annotated-PDF export (all pages, native vector graphics) and PNG export
 
 ### Constants
 
@@ -72,7 +82,51 @@ Centralized configuration for:
 - Tool definitions
 - Color palettes
 - Scale/size limits
-- External library URLs
+- Rendering limits (max pixel ratio / canvas size) and annotation behaviour
+
+## How it works
+
+- **Three stacked canvases**: the PDF page (re-rendered only when the page or zoom changes),
+  the committed annotations, and a draft layer for the shape currently being dragged
+  (redrawn once per animation frame). Annotating never re-renders the PDF.
+- **Page units**: annotations are stored in CSS pixels at 100% zoom, independent of zoom level
+  and device pixel ratio. Zoom and HiDPI scaling are applied only when drawing.
+- **Export**: the original PDF is loaded with [pdf-lib](https://pdf-lib.js.org/) and annotations
+  are drawn onto every page as vector graphics and real text, so the original content stays
+  selectable and file size barely changes. pdf.js's page-viewport matrix is inverted and
+  installed as the content matrix, so page rotation and crop boxes are handled automatically.
+- **pdf.js** is bundled via the `pdfjs-dist` dependency (no CDN scripts).
+
+### Editing text
+
+The **Edit text** tool works on one line at a time:
+
+1. Hover shows which lines are editable; click one and retype it.
+2. An edit is stored like an annotation, so undo/redo and delete work (deleting an edit restores the original text).
+3. On export, the original line is **removed from the PDF content** with MuPDF.js, and the new text is written with pdf-lib at the original baseline. Replacement text uses the built-in Helvetica / Times / Courier (bold/italic detected), not the PDF's own font, whose embedded subset can't type new letters.
+
+### OCR
+
+Pages with no selectable text show a banner offering OCR. Recognition runs in a Web Worker; the worker, WASM core and English language data are copied into `public/ocr` from `node_modules` by `scripts/copy-ocr-assets.mjs` (on install, dev and build), so no CDN is used. Recognized lines can be edited with the same tool, and exports include an invisible text layer so the scan becomes searchable.
+
+To add a language: `npm i @tesseract.js-data/<code>`, add the code to `LANGUAGES` in `scripts/copy-ocr-assets.mjs` and to `OCR_LANGUAGES` in `src/constants/index.js`.
+
+### Licensing note
+
+[MuPDF.js](https://github.com/ArtifexSoftware/mupdf.js) (used only in `src/utils/redact.js`, loaded lazily) is dual-licensed **AGPL / commercial**. If you distribute this app without publishing its source under the AGPL, you need a commercial MuPDF licence, or replace `redact.js` with another engine. Everything else (React, pdf.js, pdf-lib, Tesseract.js) is permissively licensed.
+
+### Known limitations
+
+- Text editing is per line: no paragraph reflow, and rotated or skewed text isn't editable yet. Images can't be edited.
+- Replacement text uses a similar built-in font, so it can differ slightly from the original typeface.
+- On scans, edits paint over the old text with the sampled paper colour, which is invisible on plain backgrounds but can show on textured ones.
+- OCR quality depends on scan quality (aim for 300 dpi) and language; handwriting is not supported. Review recognized text before relying on it.
+- The MuPDF WASM (~10 MB) loads only the first time a PDF with edited text is exported; Tesseract's runtime loads on first OCR.
+- Text in exported PDFs (annotations, edits, OCR layer) supports Latin characters only; other
+  characters are replaced with `?` and the app shows a warning. Embedding a Unicode font
+  (via `@pdf-lib/fontkit`) would lift this.
+- Password-protected PDFs are not supported.
+- `pdfjs-dist` v5 requires a recent browser.
 
 ## Installation
 
@@ -95,6 +149,8 @@ npm run build
 ## Usage
 
 ### Basic Workflow
+
+(Editing text: choose **Edit text**, click a line, type, press Enter. Scanned pages: use the banner or the **Scanned pages (OCR)** panel first.)
 
 1. **Upload PDF**: Click or drag-and-drop a PDF file
 2. **Select Tool**: Choose from select, text, draw, highlight, rectangle, circle, or arrow

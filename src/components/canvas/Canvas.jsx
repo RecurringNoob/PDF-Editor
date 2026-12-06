@@ -1,218 +1,433 @@
-import React, { useRef, useEffect, useCallback, useState } from 'react';
+import React, {
+  useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState,
+} from 'react';
 import { Upload } from 'lucide-react';
-import { getCanvasCoordinates } from '../../utils/geometry';
-import { renderAnnotations, drawPreview } from '../../utils/rendering';
+import { TOOLS, HIT_DETECTION_TOLERANCE, FREEHAND, FONT_FAMILIES } from '../../constants';
+import { getPagePoint, isPointInAnnotation, calculateDistance } from '../../utils/geometry';
+import { buildAnnotation, buildTextAnnotation, buildTextEdit } from '../../utils/annotations';
+import { renderAnnotations, renderDraft, renderHover } from '../../utils/rendering';
+import { findLineAt } from '../../utils/textLines';
+import { sampleRegion } from '../../utils/sampling';
+import { startPageRender, getPixelRatio, isCancelledError } from '../../utils/pdf';
 import TextInput from './TextInput';
 
+/**
+ * Three stacked canvases:
+ *   pdf    - the rendered PDF page. Re-rendered ONLY when the document, page or
+ *            zoom changes - never while annotating.
+ *   anno   - committed annotations. Redrawn when annotations/selection change.
+ *   draft  - the shape being dragged right now. Cleared and redrawn once per
+ *            animation frame, so a drag costs O(1 shape), not O(all annotations).
+ * The draft canvas sits on top and receives pointer events.
+ */
 const Canvas = ({
-  // PDF state
   pdfDoc,
+  currentPage,
+  scale,
   isLoading,
   onFileUpload,
-  onRenderPage,
-  
-  // Tool state
+  onError,
   currentTool,
-  
-  // Annotation state
   annotations,
   selectedAnnotationId,
   onAnnotationSelect,
   onAnnotationCreate,
-  
-  // Style
+  onAnnotationUpdate,
+  onNotice,
+  lines,
+  emptyReason,
+  linesLoading,
   currentStyle,
-  
-  // Canvas interaction
-  onCanvasReady,
 }) => {
-  const canvasRef = useRef(null);
-  const overlayCanvasRef = useRef(null);
+  const pdfCanvasRef = useRef(null);
+  const annoCanvasRef = useRef(null);
+  const draftCanvasRef = useRef(null);
   const fileInputRef = useRef(null);
-  const containerRef = useRef(null);
+  const draftRef = useRef(null);
+  const rafRef = useRef(0);
 
-  // Drawing state
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [startPos, setStartPos] = useState({ x: 0, y: 0 });
-  const [currentPos, setCurrentPos] = useState({ x: 0, y: 0 });
-  const [currentPath, setCurrentPath] = useState([]);
-  const [textInput, setTextInput] = useState({ show: false, x: 0, y: 0, text: '' });
+  // What the pdf canvas currently shows: which page, at what zoom, how big.
+  const [layout, setLayout] = useState(null);
+  const [textInput, setTextInput] = useState(null);
+  const [editor, setEditor] = useState(null); // line currently being re-typed
+  const hoverRef = useRef(null);
 
-  // Notify parent when canvases are ready
+  // ---- 1. Render the PDF page (cancellable, double-buffered) --------------
   useEffect(() => {
-    if (canvasRef.current && overlayCanvasRef.current) {
-      onCanvasReady?.(canvasRef.current, overlayCanvasRef.current);
-    }
-  }, [onCanvasReady]);
+    if (!pdfDoc) return undefined;
 
-  // Render PDF page when it changes
-  useEffect(() => {
-    if (pdfDoc && canvasRef.current) {
-      onRenderPage(canvasRef.current).then((dimensions) => {
-        if (dimensions && overlayCanvasRef.current) {
-          overlayCanvasRef.current.width = dimensions.width;
-          overlayCanvasRef.current.height = dimensions.height;
+    const render = startPageRender(pdfDoc, currentPage, {
+      zoom: scale,
+      pixelRatio: getPixelRatio(),
+    });
+    let cancelled = false;
+
+    render.promise
+      .then(({ canvas, width, height, outputScale }) => {
+        if (cancelled) {
+          canvas.width = 0;
+          return;
+        }
+        const target = pdfCanvasRef.current;
+        if (!target) return;
+        target.width = canvas.width;
+        target.height = canvas.height;
+        target.getContext('2d').drawImage(canvas, 0, 0);
+        canvas.width = 0; // release the buffer's memory right away
+
+        setLayout({
+          page: currentPage,
+          scale,
+          outputScale,
+          cssWidth: width * scale,
+          cssHeight: height * scale,
+        });
+      })
+      .catch((err) => {
+        if (!cancelled && !isCancelledError(err)) {
+          onError?.(`Failed to render page: ${err.message}`);
         }
       });
-    }
-  }, [pdfDoc, onRenderPage]);
 
-  // Render annotations when they change
+    return () => {
+      cancelled = true;
+      render.cancel();
+    };
+  }, [pdfDoc, currentPage, scale, onError]);
+
+  // The overlay may only show annotations for the page that is actually on screen
+  const visibleAnnotations = useMemo(
+    () => (layout ? annotations.filter((a) => a.page === layout.page) : []),
+    [annotations, layout]
+  );
+
+  // Page, zoom and layout are all in sync: safe to accept input
+  const isInteractive =
+    !!layout && layout.page === currentPage && layout.scale === scale;
+
+  // ---- 2. Size the overlay canvases whenever the page layout changes ------
+  useLayoutEffect(() => {
+    if (!layout) return;
+    const width = Math.round(layout.cssWidth * layout.outputScale);
+    const height = Math.round(layout.cssHeight * layout.outputScale);
+    for (const canvas of [annoCanvasRef.current, draftCanvasRef.current]) {
+      if (canvas && (canvas.width !== width || canvas.height !== height)) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+    }
+  }, [layout]);
+
+  // ---- 3. Redraw committed annotations when they (or the layout) change ---
+  useLayoutEffect(() => {
+    if (!layout || !annoCanvasRef.current) return;
+    renderAnnotations(annoCanvasRef.current, visibleAnnotations, {
+      pixelScale: layout.outputScale,
+      selectedId: selectedAnnotationId,
+    });
+  }, [layout, visibleAnnotations, selectedAnnotationId]);
+
+  // ---- Draft (in-progress shape) rendering, throttled to one per frame ----
+  const drawDraft = useCallback(() => {
+    rafRef.current = 0;
+    const draft = draftRef.current;
+    const canvas = draftCanvasRef.current;
+    if (!canvas || !layout) return;
+    if (!draft) {
+      // No drag in progress: show (or clear) the hover outline of the Edit Text tool
+      renderHover(canvas, hoverRef.current, layout.outputScale);
+      return;
+    }
+    const preview = buildAnnotation(draft.tool, draft.start, draft.current, draft.path, draft.style, {
+      preview: true,
+    });
+    renderDraft(canvas, preview, layout.outputScale);
+  }, [layout]);
+
+  const scheduleDraft = useCallback(() => {
+    if (!rafRef.current) rafRef.current = requestAnimationFrame(drawDraft);
+  }, [drawDraft]);
+
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(rafRef.current);
+      // Reset too: otherwise a cancelled frame leaves a stale id behind and
+      // scheduleDraft() would think a frame is still pending (React StrictMode
+      // runs this cleanup once on mount in development).
+      rafRef.current = 0;
+    },
+    []
+  );
+
+  // Drop the hover outline when switching away from the Edit Text tool
   useEffect(() => {
-    if (overlayCanvasRef.current) {
-      const ctx = overlayCanvasRef.current.getContext('2d');
-      // Note: annotations are already filtered by parent component
-      renderAnnotations(ctx, annotations, 1, selectedAnnotationId);
-    }
-  }, [annotations, selectedAnnotationId]);
+    hoverRef.current = null;
+    scheduleDraft();
+  }, [currentTool, scheduleDraft]);
 
-  // Mouse event handlers
-  const handleMouseDown = useCallback((e) => {
-    const coords = getCanvasCoordinates(e, overlayCanvasRef.current);
+  // ---- Edit Text tool ------------------------------------------------------
+  const openLineEditor = (point, tolerance) => {
+    // Clicking a line that was already edited re-opens that edit
+    const existing = [...visibleAnnotations]
+      .reverse()
+      .find((a) => a.type === 'textedit' && isPointInAnnotation(point.x, point.y, a, tolerance));
+    if (existing) {
+      setEditor({ id: existing.id, spec: existing, text: existing.text, original: existing.oldText, sample: existing });
+      return;
+    }
+
+    if (linesLoading) {
+      onNotice?.({ type: 'warning', text: 'Still reading the text on this page…' });
+      return;
+    }
+    const line = findLineAt(lines, point.x, point.y);
+    if (!line) {
+      const text = lines.length
+        ? 'No text there. Click directly on a line of text.'
+        : emptyReason === 'rotated'
+          ? "The text on this page is rotated or skewed, which can't be edited yet."
+          : 'No editable text found on this page. If it is a scan, run OCR first.';
+      onNotice?.({ type: 'warning', text });
+      return;
+    }
+
+    // Read the real paper/ink colours so the replacement blends in
+    const sample = sampleRegion(pdfCanvasRef.current, layout.outputScale, {
+      x: line.x0 - 2,
+      y: line.coverTop,
+      width: line.x1 - line.x0 + 4,
+      height: line.coverBottom - line.coverTop,
+    });
+    hoverRef.current = null;
+    scheduleDraft();
+    setEditor({ line, spec: line, text: line.text, original: line.text, sample });
+  };
+
+  const handleEditSubmit = () => {
+    const current = editor;
+    setEditor(null);
+    if (!current) return;
+    if (current.id != null) onAnnotationUpdate?.(current.id, current.text);
+    else if (current.text !== current.original) {
+      onAnnotationCreate?.(buildTextEdit(current.line, current.text, current.sample));
+    }
+  };
+
+  const handleEditCancel = () => setEditor(null);
+
+  // ---- Pointer handling ----------------------------------------------------
+  const handlePointerDown = (e) => {
+    if (!isInteractive || e.button !== 0) return;
+    const point = getPagePoint(e, e.currentTarget, layout.scale);
+    // Tolerance is constant on screen regardless of zoom
+    const tolerance = HIT_DETECTION_TOLERANCE / layout.scale;
+
+    if (currentTool === 'edit') {
+      e.preventDefault();
+      openLineEditor(point, tolerance);
+      return;
+    }
 
     if (currentTool === 'select') {
-      onAnnotationSelect?.(coords);
+      let hit = null;
+      for (let i = visibleAnnotations.length - 1; i >= 0 && !hit; i--) {
+        if (isPointInAnnotation(point.x, point.y, visibleAnnotations[i], tolerance)) {
+          hit = visibleAnnotations[i];
+        }
+      }
+      onAnnotationSelect?.(hit ? hit.id : null);
       return;
     }
 
     if (currentTool === 'text') {
-      setTextInput({ show: true, x: coords.x, y: coords.y, text: '' });
+      e.preventDefault();
+      setTextInput({ x: point.x, y: point.y, text: '' });
       return;
     }
 
-    setIsDrawing(true);
-    setStartPos(coords);
-    setCurrentPos(coords);
-    
-    if (currentTool === 'draw' || currentTool === 'arrow') {
-      setCurrentPath([coords]);
-    }
-  }, [currentTool, onAnnotationSelect]);
-
-  const handleMouseMove = useCallback((e) => {
-    if (!isDrawing) return;
-    
-    const coords = getCanvasCoordinates(e, overlayCanvasRef.current);
-    setCurrentPos(coords);
-    
-    const canvas = overlayCanvasRef.current;
-    const ctx = canvas.getContext('2d');
-    
-    // Clear and redraw
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    renderAnnotations(ctx, annotations, 1, selectedAnnotationId);
-    
-    // Draw preview
-    if (currentTool === 'draw') {
-      const newPath = [...currentPath, coords];
-      setCurrentPath(newPath);
-      drawPreview(ctx, currentTool, startPos, coords, newPath, currentStyle);
-    } else {
-      drawPreview(ctx, currentTool, startPos, coords, currentPath, currentStyle);
-    }
-  }, [isDrawing, currentTool, startPos, currentPath, annotations, selectedAnnotationId, currentStyle]);
-
-  const handleMouseUp = useCallback((e) => {
-    if (!isDrawing) return;
-    
-    const coords = getCanvasCoordinates(e, overlayCanvasRef.current);
-    setIsDrawing(false);
-    
-    onAnnotationCreate?.(currentTool, startPos, coords, currentPath, currentStyle);
-    setCurrentPath([]);
-  }, [isDrawing, currentTool, startPos, currentPath, currentStyle, onAnnotationCreate]);
-
-  const handleMouseLeave = useCallback(() => {
-    setIsDrawing(false);
-  }, []);
-
-  // Text input handlers
-  const handleTextSubmit = useCallback(() => {
-    if (textInput.text.trim()) {
-      onAnnotationCreate?.('text', { x: textInput.x, y: textInput.y }, null, null, {
-        ...currentStyle,
-        text: textInput.text
-      });
-    }
-    setTextInput({ show: false, x: 0, y: 0, text: '' });
-  }, [textInput, currentStyle, onAnnotationCreate]);
-
-  const handleTextChange = useCallback((text) => {
-    setTextInput(prev => ({ ...prev, text }));
-  }, []);
-
-  // File upload handler
-  const handleFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onFileUpload(file);
-    }
+    // Capture so the stroke keeps tracking (and ends cleanly) even if the
+    // pointer leaves the canvas.
+    e.currentTarget.setPointerCapture(e.pointerId);
+    draftRef.current = {
+      tool: currentTool,
+      start: point,
+      current: point,
+      path: [point],
+      style: currentStyle,
+      pointerId: e.pointerId,
+    };
+    scheduleDraft();
   };
 
-  const cursor = currentTool === 'select' ? 'default' : 'crosshair';
+  const handlePointerMove = (e) => {
+    const draft = draftRef.current;
+
+    if (!draft && currentTool === 'edit' && isInteractive) {
+      const point = getPagePoint(e, e.currentTarget, layout.scale);
+      const line = editor ? null : findLineAt(lines, point.x, point.y);
+      if (line?.id !== hoverRef.current?.id) {
+        hoverRef.current = line;
+        scheduleDraft();
+      }
+      return;
+    }
+
+    if (!draft || e.pointerId !== draft.pointerId) return;
+
+    // Coalesced events recover the points the browser batched between frames,
+    // so fast pen/finger strokes stay smooth.
+    const events = e.nativeEvent.getCoalescedEvents?.();
+    const samples = events && events.length ? events : [e.nativeEvent];
+
+    for (const sample of samples) {
+      const point = getPagePoint(sample, e.currentTarget, layout.scale);
+      draft.current = point;
+      if (draft.tool === 'draw') {
+        const last = draft.path[draft.path.length - 1];
+        const minDistance = FREEHAND.MIN_POINT_DISTANCE / layout.scale;
+        if (calculateDistance(last.x, last.y, point.x, point.y) >= minDistance) {
+          draft.path.push(point);
+        }
+      }
+    }
+    scheduleDraft();
+  };
+
+  const finishDraft = (e, commit) => {
+    const draft = draftRef.current;
+    if (!draft || e.pointerId !== draft.pointerId) return;
+    draftRef.current = null;
+
+    if (draftCanvasRef.current && layout) {
+      renderDraft(draftCanvasRef.current, null, layout.outputScale);
+    }
+    if (!commit) return;
+
+    const end = getPagePoint(e, e.currentTarget, layout.scale);
+    const data = buildAnnotation(draft.tool, draft.start, end, draft.path, draft.style);
+    if (data) onAnnotationCreate?.(data);
+  };
+
+  // ---- Text annotation -----------------------------------------------------
+  const handleTextSubmit = () => {
+    if (textInput) {
+      const data = buildTextAnnotation(textInput.x, textInput.y, textInput.text, currentStyle);
+      if (data) onAnnotationCreate?.(data);
+    }
+    setTextInput(null);
+  };
+
+  const handleTextCancel = () => setTextInput(null);
+
+  // ---- File upload (click or drag & drop) ---------------------------------
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) onFileUpload(file);
+    e.target.value = ''; // allow re-selecting the same file
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (file) onFileUpload(file);
+  };
+
+  const cursor = TOOLS.find((t) => t.id === currentTool)?.cursor ?? 'default';
+  const showSpinner = isLoading || (pdfDoc && !layout);
 
   return (
-    <main className="flex-1 bg-gray-900 overflow-auto relative flex justify-center p-8">
-      <div 
-        ref={containerRef}
-        className={`relative shadow-2xl transition-all duration-300 ${!pdfDoc ? 'flex items-center justify-center' : ''}`}
-        style={{ 
-          width: pdfDoc ? 'auto' : '100%', 
-          height: pdfDoc ? 'auto' : '100%',
-        }}
-      >
-        {isLoading && (
-          <div className="absolute inset-0 flex items-center justify-center bg-gray-900 z-50">
-            <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
-          </div>
-        )}
+    <main
+      className="flex-1 bg-gray-900 overflow-auto relative flex p-8"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDrop}
+    >
+      {showSpinner && (
+        <div className="absolute inset-0 flex items-center justify-center bg-gray-900/80 z-50">
+          <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
+        </div>
+      )}
 
-        {!pdfDoc && !isLoading ? (
-          <div 
-            className="text-center p-12 border-2 border-dashed border-gray-700 rounded-2xl hover:border-gray-500 transition-colors bg-gray-800/50 cursor-pointer"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload className="w-16 h-16 mx-auto mb-4 text-gray-500" />
-            <h3 className="text-xl font-medium text-gray-300 mb-2">Drop your PDF here</h3>
-            <p className="text-gray-500 mb-6">or click to browse files</p>
-            <button className="px-6 py-2 bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors">
-              Select File
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf"
-              className="hidden"
-              onChange={handleFileChange}
+      {!pdfDoc && !isLoading && (
+        <div
+          className="m-auto text-center p-12 border-2 border-dashed border-gray-700 rounded-2xl hover:border-gray-500 transition-colors bg-gray-800/50 cursor-pointer"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Upload className="w-16 h-16 mx-auto mb-4 text-gray-500" />
+          <h3 className="text-xl font-medium text-gray-300 mb-2">Drop your PDF here</h3>
+          <p className="text-gray-500 mb-6">or click to browse files</p>
+          <button className="px-6 py-2 bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors">
+            Select File
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            className="hidden"
+            onChange={handleFileChange}
+          />
+        </div>
+      )}
+
+      {pdfDoc && (
+        // m-auto (not justify-center) so a page wider than the viewport stays
+        // fully scrollable instead of having its left edge clipped.
+        <div
+          className="relative shrink-0 m-auto shadow-2xl"
+          style={layout ? { width: layout.cssWidth, height: layout.cssHeight } : { width: 0, height: 0 }}
+        >
+          <canvas ref={pdfCanvasRef} className="absolute inset-0 w-full h-full bg-white" />
+          <canvas ref={annoCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
+          <canvas
+            ref={draftCanvasRef}
+            className="absolute inset-0 w-full h-full touch-none"
+            style={{ cursor: isInteractive ? cursor : 'progress' }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={(e) => finishDraft(e, true)}
+            onPointerCancel={(e) => finishDraft(e, false)}
+            onPointerLeave={() => {
+              if (hoverRef.current) {
+                hoverRef.current = null;
+                scheduleDraft();
+              }
+            }}
+          />
+
+          {editor && layout && (
+            <TextInput
+              x={editor.spec.x ?? editor.spec.x0}
+              y={editor.spec.baseline}
+              scale={layout.scale}
+              text={editor.text}
+              color={editor.sample.color}
+              background={editor.sample.bg}
+              fontSize={editor.spec.fontSize}
+              fontFamily={FONT_FAMILIES[editor.spec.family]}
+              bold={editor.spec.bold}
+              italic={editor.spec.italic}
+              minWidth={(editor.spec.x1 - editor.spec.x0 + 4) * layout.scale}
+              selectOnFocus
+              onChange={(text) => setEditor((prev) => (prev ? { ...prev, text } : prev))}
+              onSubmit={handleEditSubmit}
+              onCancel={handleEditCancel}
             />
-          </div>
-        ) : (
-          <div className="relative">
-            <canvas ref={canvasRef} className="block bg-white shadow-lg" />
-            <canvas
-              ref={overlayCanvasRef}
-              className="absolute top-0 left-0"
-              style={{ zIndex: 10, cursor }}
-              onMouseDown={handleMouseDown}
-              onMouseMove={handleMouseMove}
-              onMouseUp={handleMouseUp}
-              onMouseLeave={handleMouseLeave}
+          )}
+
+          {textInput && layout && (
+            <TextInput
+              x={textInput.x}
+              y={textInput.y}
+              scale={layout.scale}
+              text={textInput.text}
+              color={currentStyle.color}
+              fontSize={currentStyle.fontSize}
+              onChange={(text) => setTextInput((prev) => (prev ? { ...prev, text } : prev))}
+              onSubmit={handleTextSubmit}
+              onCancel={handleTextCancel}
             />
-            
-            {textInput.show && (
-              <TextInput
-                x={textInput.x}
-                y={textInput.y}
-                text={textInput.text}
-                color={currentStyle.color}
-                fontSize={currentStyle.fontSize}
-                onChange={handleTextChange}
-                onSubmit={handleTextSubmit}
-              />
-            )}
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </main>
   );
 };
