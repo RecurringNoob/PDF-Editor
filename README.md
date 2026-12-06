@@ -148,6 +148,25 @@ npm run dev
 npm run build
 ```
 
+## Testing
+
+```bash
+npm test            # run the suite once (this is what CI runs)
+npm run test:watch  # re-run on change
+npm run lint
+```
+
+Tests live in `tests/` and run in Node with [Vitest](https://vitest.dev):
+
+- `geometry`, `annotations`: hit testing, path simplification, how drags become shapes.
+- `textLines`: grouping pdf.js text runs into editable lines (pdf.js is stubbed, as it needs a browser).
+- `export`: builds real PDFs with pdf-lib and inspects the written content stream (transforms, vector shapes, text, the invisible OCR layer, cover rules).
+- `redact`: runs the real MuPDF WASM to prove the editor's coordinates find and remove exactly the intended text, including on pages with an offset CropBox.
+
+Tests marked `it.fails` document a known bug: they pass while the bug exists and fail once it is fixed, which is your cue to remove the `.fails`.
+
+CI (`.github/workflows/ci.yml`) runs lint, tests and the production build on Node 20 and 22 for every push to `main` and every pull request.
+
 ## Usage
 
 ### Basic Workflow

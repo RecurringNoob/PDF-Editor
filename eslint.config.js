@@ -30,4 +30,9 @@ export default [
       ],
     },
   },
+  {
+    // Tests run in Node (Buffer, process, ...)
+    files: ['tests/**/*.js'],
+    languageOptions: { globals: { ...globals.node } },
+  },
 ]

@@ -8,4 +8,9 @@ export default defineConfig({
   optimizeDeps: { exclude: ['mupdf'] },
   build: { target: 'esnext' },
   worker: { format: 'es' },
+  test: {
+    include: ['tests/**/*.test.js'],
+    environment: 'node',
+    testTimeout: 30_000, // the MuPDF WASM takes a moment to load
+  },
 })
