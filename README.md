@@ -1,4 +1,4 @@
-# PDF Editor 
+# PDF Editor
 
 A professional, modular PDF editor built with React that allows users to view, annotate, and export PDF documents with various drawing tools.
 
@@ -111,9 +111,11 @@ Pages with no selectable text show a banner offering OCR. Recognition runs in a 
 
 To add a language: `npm i @tesseract.js-data/<code>`, add the code to `LANGUAGES` in `scripts/copy-ocr-assets.mjs` and to `OCR_LANGUAGES` in `src/constants/index.js`.
 
-### Licensing note
+### License
 
-[MuPDF.js](https://github.com/ArtifexSoftware/mupdf.js) (used only in `src/utils/redact.js`, loaded lazily) is dual-licensed **AGPL / commercial**. If you distribute this app without publishing its source under the AGPL, you need a commercial MuPDF licence, or replace `redact.js` with another engine. Everything else (React, pdf.js, pdf-lib, Tesseract.js) is permissively licensed.
+PDF Editor is released under the **GNU Affero General Public License v3.0 or later** (see [LICENSE](LICENSE)).
+
+This is required by [MuPDF.js](https://github.com/ArtifexSoftware/mupdf.js), which `src/utils/redact.js` loads lazily to remove the original text of edited lines. MuPDF.js is dual-licensed AGPL / commercial, so the app as a whole must be AGPL unless you either buy a commercial MuPDF licence or replace `redact.js` with another engine. If you run a modified version as a network service, the AGPL requires you to offer its source to your users. The other dependencies (React, pdf.js, pdf-lib, Tesseract.js) are permissively licensed.
 
 ### Known limitations
 
