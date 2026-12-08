@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useAnnotations } from '../src/hooks/useAnnotations';
@@ -117,5 +117,24 @@ describe('useAnnotations', () => {
       expect(result.current[name], name).toBe(before[name]);
     }
     expect(result.current.addAnnotation).not.toBe(before.addAnnotation); // follows the page
+  });
+
+  it('updateAnnotation with a coalesce key turns a slider drag into one undo step', () => {
+    const { result } = renderHook(useAnnotations, 1);
+    let id;
+    act(() => { id = result.current.addAnnotation({ ...shape, opacity: 100 }); });
+
+    const now = vi.spyOn(Date, 'now');
+    for (const [i, value] of [90, 80, 70, 60].entries()) {
+      now.mockReturnValue(5_000 + i * 50);
+      act(() => result.current.updateAnnotation(id, { opacity: value }, { coalesce: `style:${id}:opacity` }));
+    }
+    now.mockRestore();
+    expect(result.current.annotations[0].opacity).toBe(60);
+
+    act(() => result.current.undo()); // the whole drag
+    expect(result.current.annotations[0].opacity).toBe(100);
+    act(() => result.current.undo()); // the add
+    expect(result.current.annotations).toEqual([]);
   });
 });

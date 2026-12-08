@@ -1,5 +1,8 @@
 import { HISTORY_LIMIT } from '../constants';
 
+/** Updates to the same thing closer together than this merge into one undo step. */
+export const COALESCE_MS = 1000;
+
 /**
  * Annotations, selection and undo/redo in ONE state, changed by ONE pure reducer.
  *
@@ -16,16 +19,29 @@ import { HISTORY_LIMIT } from '../constants';
  * Actions that change nothing return the SAME state object, so React skips the
  * re-render and no empty history entry is created.
  *
- * Ids are made by the caller (see useAnnotations), because a reducer must be pure.
+ * Coalescing: dragging a slider fires dozens of updates, which should be ONE undo step.
+ * An 'update' action may carry a `coalesce` key and a timestamp `at`; if the previous
+ * action was an update with the same key less than COALESCE_MS earlier, the new value
+ * replaces the present version instead of adding another history entry. Any other action
+ * ends the run. (The caller supplies `at`, and ids, because a reducer must be pure.)
  */
-export const initialState = { past: [], present: [], future: [], selectedId: null };
+export const initialState = {
+  past: [],
+  present: [],
+  future: [],
+  selectedId: null,
+  coalesceKey: null, // key of the update run in progress, if any
+  coalesceAt: 0, //     when it last changed
+};
 
 /** Make `present` the new list, remembering the old one and discarding any redo. */
-const commit = (state, present, selectedId = state.selectedId) => ({
+const commit = (state, present, selectedId = state.selectedId, run = {}) => ({
   past: [...state.past, state.present].slice(-HISTORY_LIMIT),
   present,
   future: [],
   selectedId,
+  coalesceKey: run.key ?? null,
+  coalesceAt: run.at ?? 0,
 });
 
 const remove = (state, id) => {
@@ -44,10 +60,18 @@ export const annotationsReducer = (state, action) => {
 
     case 'update': {
       if (!state.present.some((a) => a.id === action.id)) return state;
-      return commit(
-        state,
-        state.present.map((a) => (a.id === action.id ? { ...a, ...action.patch } : a))
-      );
+      const present = state.present.map((a) => (a.id === action.id ? { ...a, ...action.patch } : a));
+      const run = action.coalesce ? { key: action.coalesce, at: action.at ?? 0 } : {};
+
+      const continuesRun =
+        action.coalesce &&
+        state.coalesceKey === action.coalesce &&
+        (action.at ?? 0) - state.coalesceAt < COALESCE_MS;
+      // Same run: replace the present version in place (the history entry for the
+      // run's first update already holds the "before")
+      if (continuesRun) return { ...state, present, coalesceAt: run.at };
+
+      return commit(state, present, state.selectedId, run);
     }
 
     // Re-typing an edited line. Typing the original text back removes the edit
@@ -72,6 +96,8 @@ export const annotationsReducer = (state, action) => {
         present: state.past[state.past.length - 1],
         future: [state.present, ...state.future],
         selectedId: null,
+        coalesceKey: null,
+        coalesceAt: 0,
       };
     }
 
@@ -82,14 +108,16 @@ export const annotationsReducer = (state, action) => {
         present: state.future[0],
         future: state.future.slice(1),
         selectedId: null,
+        coalesceKey: null,
+        coalesceAt: 0,
       };
     }
 
     case 'select':
-      return state.selectedId === action.id ? state : { ...state, selectedId: action.id };
+      return state.selectedId === action.id ? state : { ...state, selectedId: action.id, coalesceKey: null };
 
     case 'deselect':
-      return state.selectedId == null ? state : { ...state, selectedId: null };
+      return state.selectedId == null ? state : { ...state, selectedId: null, coalesceKey: null };
 
     // A new document: forget everything
     case 'reset':

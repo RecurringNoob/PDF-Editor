@@ -28,6 +28,8 @@ const PropertiesPanel = ({
   onFontSizeChange,
   opacity,
   onOpacityChange,
+  // Which style controls apply to the current selection (all, when nothing is selected)
+  styleControls = { color: true, strokeWidth: true, fontSize: true, opacity: true },
 
   // OCR (scanned pages)
   ocr,
@@ -57,7 +59,9 @@ const PropertiesPanel = ({
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
-              <p className="text-[10px] text-gray-400">Press 'Delete' to remove</p>
+              <p className="text-[10px] text-gray-400">
+                Changes below apply to the selection. Press 'Delete' to remove it.
+              </p>
             </div>
           )}
 
@@ -137,40 +141,48 @@ const PropertiesPanel = ({
           )}
 
           {/* Color Picker */}
-          <ColorPicker
-            selectedColor={selectedColor}
-            onColorChange={onColorChange}
-            presetColors={DEFAULT_COLORS}
-          />
+          {styleControls.color && (
+            <ColorPicker
+              selectedColor={selectedColor}
+              onColorChange={onColorChange}
+              presetColors={DEFAULT_COLORS}
+            />
+          )}
 
           {/* Style Sliders */}
           <div className="space-y-4">
-            <Slider
-              label="Stroke Width"
-              value={strokeWidth}
-              onChange={onStrokeWidthChange}
-              min={1}
-              max={20}
-              unit="px"
-            />
+            {styleControls.strokeWidth && (
+              <Slider
+                label="Stroke Width"
+                value={strokeWidth}
+                onChange={onStrokeWidthChange}
+                min={1}
+                max={20}
+                unit="px"
+              />
+            )}
 
-            <Slider
-              label="Font Size"
-              value={fontSize}
-              onChange={onFontSizeChange}
-              min={8}
-              max={48}
-              unit="px"
-            />
+            {styleControls.fontSize && (
+              <Slider
+                label="Font Size"
+                value={fontSize}
+                onChange={onFontSizeChange}
+                min={8}
+                max={48}
+                unit="px"
+              />
+            )}
 
-            <Slider
-              label="Opacity"
-              value={opacity}
-              onChange={onOpacityChange}
-              min={10}
-              max={100}
-              unit="%"
-            />
+            {styleControls.opacity && (
+              <Slider
+                label="Opacity"
+                value={opacity}
+                onChange={onOpacityChange}
+                min={10}
+                max={100}
+                unit="%"
+              />
+            )}
           </div>
 
         </div>

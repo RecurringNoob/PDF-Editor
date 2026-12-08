@@ -27,10 +27,12 @@ src/
 ├── hooks/              # Custom React hooks
 │   ├── usePDF.js           # Document, page and zoom state
 │   ├── useAnnotations.js   # Annotations, selection and undo/redo (wraps the reducer)
+│   ├── useStyleEditing.js  # Style controls: defaults for new shapes, or the selected annotation
 │   ├── useOCR.js           # OCR state, progress and results per page
 │   └── usePageLines.js     # Editable text lines of the current page (native or OCR)
 ├── utils/              # Utility functions
 │   ├── annotationsReducer.js # Pure reducer: annotations + selection + history in one state
+│   ├── annotationStyle.js    # Which style controls apply to which annotation, and the patch each makes
 │   ├── geometry.js         # Hit testing, path simplification, arrow geometry
 │   ├── annotations.js      # Builds annotation objects from gestures
 │   ├── pdf.js              # Loading + cancellable off-screen page rendering
@@ -65,6 +67,7 @@ src/
 ### Custom Hooks
 
 - **usePDF**: Manages the loaded document, current page and zoom
+- **useStyleEditing**: The colour/stroke/font/opacity controls. With nothing selected they set the style for new annotations; with an annotation selected they edit it instead (showing its values and hiding controls that don't apply to its type). A slider drag is a single undo step.
 - **useAnnotations**: Annotations, selection and undo/redo, backed by one pure reducer (`utils/annotationsReducer.js`). Every change records its own history entry, so there is no separate "save state" step to forget; undo/redo clear the selection, and typing an edited line back to its original text removes the edit.
 
 ### Utilities
@@ -157,7 +160,8 @@ npm run lint
 
 Tests live in `tests/` and run in Node with [Vitest](https://vitest.dev):
 
-- `annotationsReducer`, `useAnnotations`: the history/selection state machine, and the React hook around it (run in jsdom).
+- `annotationsReducer`, `useAnnotations`: the history/selection state machine (including merging a slider drag into one undo step), and the React hook around it (run in jsdom).
+- `annotationStyle`, `useStyleEditing`: which controls apply to which annotation, and restyling a selection end to end with the real hooks.
 - `geometry`, `annotations`: hit testing, path simplification, how drags become shapes.
 - `textLines`: grouping pdf.js text runs into editable lines (pdf.js is stubbed, as it needs a browser).
 - `rotation`: the real pdf.js (its Node build) and the real MuPDF together on pages rotated 0/90/180/270, for text that appears upright and text that doesn't.
@@ -174,7 +178,7 @@ CI (`.github/workflows/ci.yml`) runs lint, tests and the production build on Nod
 
 1. **Upload PDF**: Click or drag-and-drop a PDF file
 2. **Select Tool**: Choose from select, text, draw, highlight, rectangle, circle, or arrow
-3. **Customize Style**: Adjust color, stroke width, font size, and opacity in the properties panel
+3. **Customize Style**: Adjust color, stroke width, font size, and opacity in the properties panel. Select an annotation first to restyle it instead of changing the defaults for new ones
 4. **Draw/Annotate**: Use the selected tool on the PDF canvas
 5. **Export**: Download as image or PDF with annotations
 

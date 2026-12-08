@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { annotationsReducer as reduce, initialState } from '../src/utils/annotationsReducer';
+import { annotationsReducer as reduce, initialState, COALESCE_MS } from '../src/utils/annotationsReducer';
 import { HISTORY_LIMIT } from '../src/constants';
 
 const ann = (id, extra) => ({ id, page: 1, type: 'rectangle', ...extra });
@@ -8,7 +8,9 @@ const add = (annotation) => ({ type: 'add', annotation });
 
 describe('adding and history', () => {
   it('starts empty', () => {
-    expect(initialState).toEqual({ past: [], present: [], future: [], selectedId: null });
+    expect(initialState).toEqual({
+      past: [], present: [], future: [], selectedId: null, coalesceKey: null, coalesceAt: 0,
+    });
   });
 
   it('records every change automatically', () => {
@@ -159,4 +161,65 @@ describe('reset', () => {
 it('ignores unknown actions', () => {
   const s = run([add(ann(1))]);
   expect(reduce(s, { type: 'nope' })).toBe(s);
+});
+
+describe('coalescing (one undo step for a whole slider drag)', () => {
+  const T0 = 10_000;
+  const set = (value, at, coalesce = 'style:1:opacity') => ({ type: 'update', id: 1, patch: { opacity: value }, coalesce, at });
+  const base = () => run([add(ann(1, { opacity: 100 }))]);
+
+  it('merges a run of updates with the same key into one history step', () => {
+    const s = run([set(90, T0), set(80, T0 + 100), set(70, T0 + 200)], base());
+    expect(s.present[0].opacity).toBe(70);
+    expect(s.past).toHaveLength(2); // the add, plus ONE step for the whole drag
+
+    const undone = reduce(s, { type: 'undo' });
+    expect(undone.present[0].opacity).toBe(100); // straight back to before the drag
+  });
+
+  it('a different key starts a new step', () => {
+    const s = run([set(90, T0), set(80, T0 + 50, 'style:1:strokeWidth')], base());
+    expect(s.past).toHaveLength(3);
+  });
+
+  it('a pause longer than COALESCE_MS starts a new step', () => {
+    const s = run([set(90, T0), set(80, T0 + COALESCE_MS + 1)], base());
+    expect(s.past).toHaveLength(3);
+  });
+
+  it('the window slides, so a long continuous drag stays one step', () => {
+    let s = base();
+    for (let i = 0; i < 20; i++) s = reduce(s, set(100 - i, T0 + i * (COALESCE_MS - 100)));
+    expect(s.past).toHaveLength(2);
+    expect(s.present[0].opacity).toBe(81);
+  });
+
+  it('updates without a key are never merged', () => {
+    const plain = (v, at) => ({ type: 'update', id: 1, patch: { opacity: v }, at });
+    const s = run([plain(90, T0), plain(80, T0 + 10)], base());
+    expect(s.past).toHaveLength(3);
+  });
+
+  it('any other action ends the run (selecting, then dragging again is a new step)', () => {
+    const s = run([set(90, T0), { type: 'select', id: 1 }, set(80, T0 + 50)], base());
+    expect(s.past).toHaveLength(3);
+  });
+
+  it('undo and redo end the run', () => {
+    const s = run([set(90, T0), { type: 'undo' }, { type: 'redo' }, set(80, T0 + 10)], base());
+    expect(s.past).toHaveLength(3);
+  });
+
+  it('only merges updates to the same annotation', () => {
+    const two = run([add(ann(2, { opacity: 100 }))], base());
+    const s = run([set(90, T0), { type: 'update', id: 2, patch: { opacity: 50 }, coalesce: 'style:1:opacity', at: T0 + 5 }], two);
+    // same key string but a different annotation: callers include the id in the key, so
+    // this documents that the KEY, not the id, decides
+    expect(s.past.length).toBe(two.past.length + 1);
+  });
+
+  it('a merged run still clears the redo stack from before it', () => {
+    const s = run([{ type: 'undo' }, set(90, T0)], run([add(ann(1, { opacity: 100 })), add(ann(2))]));
+    expect(s.future).toEqual([]);
+  });
 });

@@ -25,7 +25,10 @@ export const useAnnotations = (currentPage) => {
 
   const actions = useMemo(
     () => ({
-      updateAnnotation: (id, patch) => dispatch({ type: 'update', id, patch }),
+      // `coalesce`: a key naming a continuous gesture (e.g. dragging one slider), so its
+      // many updates become a single undo step
+      updateAnnotation: (id, patch, { coalesce } = {}) =>
+        dispatch({ type: 'update', id, patch, coalesce, at: Date.now() }),
       editText: (id, text) => dispatch({ type: 'editText', id, text }),
       deleteAnnotation: (id) => dispatch({ type: 'delete', id }),
       deleteSelected: () => dispatch({ type: 'deleteSelected' }),

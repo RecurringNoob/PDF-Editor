@@ -6,17 +6,12 @@ import PropertiesPanel from './components/layout/PropertiesPanel';
 import Canvas from './components/canvas/Canvas';
 import { usePDF } from './hooks/usePDF';
 import { useAnnotations } from './hooks/useAnnotations';
+import { useStyleEditing } from './hooks/useStyleEditing';
 import { useOCR } from './hooks/useOCR';
 import { usePageLines } from './hooks/usePageLines';
 import { getNativeLines, isScannedPage } from './utils/textLines';
 import { exportAnnotatedPDF, exportPageAsImage, deriveFilename } from './utils/export';
-import {
-  DEFAULT_COLORS,
-  STROKE_WIDTH_LIMITS,
-  FONT_SIZE_LIMITS,
-  OPACITY_LIMITS,
-  OCR_LANGUAGES,
-} from './constants';
+import { OCR_LANGUAGES } from './constants';
 
 const isTypingTarget = (el) =>
   el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
@@ -46,6 +41,7 @@ const App = () => {
     canUndo,
     canRedo,
     addAnnotation,
+    updateAnnotation,
     editText,
     deleteSelected: handleDeleteSelected,
     selectAnnotation,
@@ -65,13 +61,8 @@ const App = () => {
   const [isExporting, setIsExporting] = useState(false);
   const [notice, setNotice] = useState(null); // { type: 'error' | 'warning', text }
 
-  // Style state
-  const [selectedColor, setSelectedColor] = useState(DEFAULT_COLORS[1]);
-  const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTH_LIMITS.DEFAULT);
-  const [fontSize, setFontSize] = useState(FONT_SIZE_LIMITS.DEFAULT);
-  const [opacity, setOpacity] = useState(OPACITY_LIMITS.DEFAULT);
-
-  const currentStyle = { color: selectedColor, strokeWidth, fontSize, opacity };
+  // Style controls: edit the selected annotation, or the style for new ones
+  const { currentStyle, panel } = useStyleEditing({ annotations, selectedId, updateAnnotation });
 
   // Surface PDF loading errors (previously they were swallowed silently)
   useEffect(() => {
@@ -287,14 +278,7 @@ const App = () => {
           currentPage={currentPage}
           totalPages={totalPages}
           onPageChange={goToPage}
-          selectedColor={selectedColor}
-          onColorChange={setSelectedColor}
-          strokeWidth={strokeWidth}
-          onStrokeWidthChange={setStrokeWidth}
-          fontSize={fontSize}
-          onFontSizeChange={setFontSize}
-          opacity={opacity}
-          onOpacityChange={setOpacity}
+          {...panel}
           ocr={{
             languages: OCR_LANGUAGES,
             language: ocr.language,
