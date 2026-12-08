@@ -29,6 +29,9 @@ export const useAnnotations = (currentPage) => {
       // many updates become a single undo step
       updateAnnotation: (id, patch, { coalesce } = {}) =>
         dispatch({ type: 'update', id, patch, coalesce, at: Date.now() }),
+      // Move by (dx, dy) page units. Not for text edits, which stay anchored to the line they replace.
+      moveAnnotation: (id, dx, dy, { coalesce } = {}) =>
+        dispatch({ type: 'move', id, dx, dy, coalesce, at: Date.now() }),
       editText: (id, text) => dispatch({ type: 'editText', id, text }),
       deleteAnnotation: (id) => dispatch({ type: 'delete', id }),
       deleteSelected: () => dispatch({ type: 'deleteSelected' }),
@@ -41,9 +44,15 @@ export const useAnnotations = (currentPage) => {
     []
   );
 
+  const selectedAnnotation = useMemo(
+    () => state.present.find((a) => a.id === state.selectedId) ?? null,
+    [state.present, state.selectedId]
+  );
+
   return {
     annotations: state.present,
     selectedId: state.selectedId,
+    selectedAnnotation,
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
     addAnnotation,

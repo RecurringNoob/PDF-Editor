@@ -1,4 +1,5 @@
 import { HISTORY_LIMIT } from '../constants';
+import { translatePatch } from './annotationMove';
 
 /** Updates to the same thing closer together than this merge into one undo step. */
 export const COALESCE_MS = 1000;
@@ -72,6 +73,18 @@ export const annotationsReducer = (state, action) => {
       if (continuesRun) return { ...state, present, coalesceAt: run.at };
 
       return commit(state, present, state.selectedId, run);
+    }
+
+    // Move by a RELATIVE amount, applied to the annotation as it is now. (Absolute
+    // positions computed by the caller could be stale if two moves arrive before a
+    // re-render, e.g. held-down arrow keys, and the second would overwrite the first.)
+    case 'move': {
+      const target = state.present.find((a) => a.id === action.id);
+      const patch = target && translatePatch(target, action.dx, action.dy);
+      if (!patch) return state;
+      return annotationsReducer(state, {
+        type: 'update', id: action.id, patch, coalesce: action.coalesce, at: action.at,
+      });
     }
 
     // Re-typing an edited line. Typing the original text back removes the edit

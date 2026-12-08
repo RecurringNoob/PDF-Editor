@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import {
   DEFAULT_COLORS,
   STROKE_WIDTH_LIMITS,
@@ -17,18 +17,13 @@ import { STYLE_PROPS, editableStyleProps, styleValues, stylePatch } from '../uti
  *
  * `panel` can be spread straight onto <PropertiesPanel>.
  */
-export const useStyleEditing = ({ annotations, selectedId, updateAnnotation }) => {
+export const useStyleEditing = ({ selectedAnnotation: selected, updateAnnotation }) => {
   const [color, setColor] = useState(DEFAULT_COLORS[1]);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTH_LIMITS.DEFAULT);
   const [fontSize, setFontSize] = useState(FONT_SIZE_LIMITS.DEFAULT);
   const [opacity, setOpacity] = useState(OPACITY_LIMITS.DEFAULT);
 
   const currentStyle = { color, strokeWidth, fontSize, opacity };
-
-  const selected = useMemo(
-    () => annotations.find((a) => a.id === selectedId) ?? null,
-    [annotations, selectedId]
-  );
 
   const shown = selected ? styleValues(selected, currentStyle) : currentStyle;
   const applies = selected ? editableStyleProps(selected) : STYLE_PROPS;

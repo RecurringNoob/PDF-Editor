@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { X, ScanText } from 'lucide-react';
 import Header from './components/layout/Header';
 import Toolbar from './components/layout/Toolbar';
@@ -7,14 +7,12 @@ import Canvas from './components/canvas/Canvas';
 import { usePDF } from './hooks/usePDF';
 import { useAnnotations } from './hooks/useAnnotations';
 import { useStyleEditing } from './hooks/useStyleEditing';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useOCR } from './hooks/useOCR';
 import { usePageLines } from './hooks/usePageLines';
 import { getNativeLines, isScannedPage } from './utils/textLines';
 import { exportAnnotatedPDF, exportPageAsImage, deriveFilename } from './utils/export';
 import { OCR_LANGUAGES } from './constants';
-
-const isTypingTarget = (el) =>
-  el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 
 const App = () => {
   // PDF management
@@ -38,10 +36,12 @@ const App = () => {
   const {
     annotations,
     selectedId,
+    selectedAnnotation,
     canUndo,
     canRedo,
     addAnnotation,
     updateAnnotation,
+    moveAnnotation,
     editText,
     deleteSelected: handleDeleteSelected,
     selectAnnotation,
@@ -62,7 +62,7 @@ const App = () => {
   const [notice, setNotice] = useState(null); // { type: 'error' | 'warning', text }
 
   // Style controls: edit the selected annotation, or the style for new ones
-  const { currentStyle, panel } = useStyleEditing({ annotations, selectedId, updateAnnotation });
+  const { currentStyle, panel } = useStyleEditing({ selectedAnnotation, updateAnnotation });
 
   // Surface PDF loading errors (previously they were swallowed silently)
   useEffect(() => {
@@ -96,41 +96,14 @@ const App = () => {
     [deselectAnnotation]
   );
 
-  // Keyboard shortcuts. The listener is registered once and reads the latest
-  // handlers through a ref, so it can never act on stale state.
-  const shortcutHandlers = useRef({});
-  useEffect(() => {
-    shortcutHandlers.current = {
-      selectedId,
-      handleDeleteSelected,
-      handleUndo,
-      handleRedo,
-    };
+  useKeyboardShortcuts({
+    selectedId,
+    selectedAnnotation,
+    moveAnnotation,
+    deleteSelected: handleDeleteSelected,
+    undo: handleUndo,
+    redo: handleRedo,
   });
-
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      if (isTypingTarget(e.target)) return; // leave text fields alone
-      const { selectedId: sel, handleDeleteSelected: del, handleUndo: undoFn, handleRedo: redoFn } =
-        shortcutHandlers.current;
-      const mod = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
-
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel != null) {
-        e.preventDefault();
-        del();
-      } else if (mod && key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        undoFn();
-      } else if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) {
-        e.preventDefault();
-        redoFn();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   // ---- OCR ---------------------------------------------------------------------
   const handleRunOcr = useCallback(
@@ -263,6 +236,7 @@ const App = () => {
           onAnnotationSelect={(id) => (id == null ? deselectAnnotation() : selectAnnotation(id))}
           onAnnotationCreate={addAnnotation}
           onAnnotationUpdate={editText}
+          onAnnotationMove={moveAnnotation}
           onNotice={setNotice}
           lines={pageLines.lines}
           emptyReason={pageLines.emptyReason}

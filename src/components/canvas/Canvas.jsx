@@ -2,10 +2,13 @@ import React, {
   useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState,
 } from 'react';
 import { Upload } from 'lucide-react';
-import { TOOLS, HIT_DETECTION_TOLERANCE, FREEHAND, FONT_FAMILIES } from '../../constants';
+import {
+  TOOLS, HIT_DETECTION_TOLERANCE, FREEHAND, FONT_FAMILIES, DRAG_START_DISTANCE,
+} from '../../constants';
 import { getPagePoint, isPointInAnnotation, calculateDistance } from '../../utils/geometry';
 import { buildAnnotation, buildTextAnnotation, buildTextEdit } from '../../utils/annotations';
 import { renderAnnotations, renderDraft, renderHover } from '../../utils/rendering';
+import { translateAnnotation, isMovable } from '../../utils/annotationMove';
 import { findLineAt } from '../../utils/textLines';
 import { sampleRegion } from '../../utils/sampling';
 import { startPageRender, getPixelRatio, isCancelledError } from '../../utils/pdf';
@@ -16,8 +19,9 @@ import TextInput from './TextInput';
  *   pdf    - the rendered PDF page. Re-rendered ONLY when the document, page or
  *            zoom changes - never while annotating.
  *   anno   - committed annotations. Redrawn when annotations/selection change.
- *   draft  - the shape being dragged right now. Cleared and redrawn once per
- *            animation frame, so a drag costs O(1 shape), not O(all annotations).
+ *   draft  - the shape being dragged right now (being drawn, or being moved).
+ *            Cleared and redrawn once per animation frame, so a drag costs O(1
+ *            shape), not O(all annotations).
  * The draft canvas sits on top and receives pointer events.
  */
 const Canvas = ({
@@ -33,6 +37,7 @@ const Canvas = ({
   onAnnotationSelect,
   onAnnotationCreate,
   onAnnotationUpdate,
+  onAnnotationMove,
   onNotice,
   lines,
   emptyReason,
@@ -51,6 +56,11 @@ const Canvas = ({
   const [textInput, setTextInput] = useState(null);
   const [editor, setEditor] = useState(null); // line currently being re-typed
   const hoverRef = useRef(null);
+
+  // Moving an annotation with the Select tool. The ref holds the gesture; the state only
+  // changes when a drag starts or ends, so the page is not re-rendered on every move.
+  const moveRef = useRef(null); // { id, original, start, pointerId, dx, dy, moved }
+  const [draggingId, setDraggingId] = useState(null);
 
   // ---- 1. Render the PDF page (cancellable, double-buffered) --------------
   useEffect(() => {
@@ -121,11 +131,13 @@ const Canvas = ({
   // ---- 3. Redraw committed annotations when they (or the layout) change ---
   useLayoutEffect(() => {
     if (!layout || !annoCanvasRef.current) return;
-    renderAnnotations(annoCanvasRef.current, visibleAnnotations, {
+    // The annotation being dragged is drawn on the draft canvas instead, so it is not shown twice
+    const shown = draggingId == null ? visibleAnnotations : visibleAnnotations.filter((a) => a.id !== draggingId);
+    renderAnnotations(annoCanvasRef.current, shown, {
       pixelScale: layout.outputScale,
       selectedId: selectedAnnotationId,
     });
-  }, [layout, visibleAnnotations, selectedAnnotationId]);
+  }, [layout, visibleAnnotations, selectedAnnotationId, draggingId]);
 
   // ---- Draft (in-progress shape) rendering, throttled to one per frame ----
   const drawDraft = useCallback(() => {
@@ -133,6 +145,15 @@ const Canvas = ({
     const draft = draftRef.current;
     const canvas = draftCanvasRef.current;
     if (!canvas || !layout) return;
+
+    const move = moveRef.current;
+    if (move?.moved) {
+      // Preview of the annotation at its dragged position, still showing as selected
+      const moved = translateAnnotation(move.original, move.dx, move.dy);
+      renderAnnotations(canvas, [moved], { pixelScale: layout.outputScale, selectedId: moved.id });
+      return;
+    }
+
     if (!draft) {
       // No drag in progress: show (or clear) the hover outline of the Edit Text tool
       renderHover(canvas, hoverRef.current, layout.outputScale);
@@ -236,6 +257,14 @@ const Canvas = ({
         }
       }
       onAnnotationSelect?.(hit ? hit.id : null);
+
+      // Pressing on a movable annotation may become a drag; a plain click just selects it
+      if (hit && isMovable(hit)) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        moveRef.current = {
+          id: hit.id, original: hit, start: point, pointerId: e.pointerId, dx: 0, dy: 0, moved: false,
+        };
+      }
       return;
     }
 
@@ -260,6 +289,25 @@ const Canvas = ({
   };
 
   const handlePointerMove = (e) => {
+    const move = moveRef.current;
+    if (move) {
+      if (e.pointerId !== move.pointerId) return;
+      const point = getPagePoint(e, e.currentTarget, layout.scale);
+      const dx = point.x - move.start.x;
+      const dy = point.y - move.start.y;
+      if (!move.moved) {
+        // Still a click until the pointer has really travelled (measured on screen, so
+        // the threshold does not change with zoom)
+        if (Math.hypot(dx, dy) * layout.scale < DRAG_START_DISTANCE) return;
+        move.moved = true;
+        setDraggingId(move.id);
+      }
+      move.dx = dx;
+      move.dy = dy;
+      scheduleDraft();
+      return;
+    }
+
     const draft = draftRef.current;
 
     if (!draft && currentTool === 'edit' && isInteractive) {
@@ -292,6 +340,34 @@ const Canvas = ({
     }
     scheduleDraft();
   };
+
+  // End of a move gesture. Returns true if this pointer was moving something.
+  const finishMove = (e, commit) => {
+    const move = moveRef.current;
+    if (!move || e.pointerId !== move.pointerId) return false;
+    moveRef.current = null;
+    setDraggingId(null);
+    if (draftCanvasRef.current && layout) {
+      renderDraft(draftCanvasRef.current, null, layout.outputScale);
+    }
+    if (commit && move.moved) {
+      const end = getPagePoint(e, e.currentTarget, layout.scale);
+      onAnnotationMove?.(move.id, end.x - move.start.x, end.y - move.start.y);
+    }
+    return true;
+  };
+
+  // Escape abandons a drag in progress: the annotation stays where it was
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape' || !moveRef.current) return;
+      moveRef.current = null;
+      setDraggingId(null);
+      if (draftCanvasRef.current && layout) renderDraft(draftCanvasRef.current, null, layout.outputScale);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [layout]);
 
   const finishDraft = (e, commit) => {
     const draft = draftRef.current;
@@ -380,11 +456,11 @@ const Canvas = ({
           <canvas
             ref={draftCanvasRef}
             className="absolute inset-0 w-full h-full touch-none"
-            style={{ cursor: isInteractive ? cursor : 'progress' }}
+            style={{ cursor: !isInteractive ? 'progress' : draggingId != null ? 'grabbing' : cursor }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={(e) => finishDraft(e, true)}
-            onPointerCancel={(e) => finishDraft(e, false)}
+            onPointerUp={(e) => finishMove(e, true) || finishDraft(e, true)}
+            onPointerCancel={(e) => finishMove(e, false) || finishDraft(e, false)}
             onPointerLeave={() => {
               if (hoverRef.current) {
                 hoverRef.current = null;

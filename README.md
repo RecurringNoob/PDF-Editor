@@ -9,10 +9,10 @@ A professional, modular PDF editor built with React that allows users to view, a
 - 🎨 **Customization**: Adjust colors, stroke width, font size, and opacity
 - ↩️ **Undo/Redo**: Full history management
 - 💾 **Export**: Download as PNG images or annotated PDFs
-- 🎯 **Selection**: Select and delete annotations
+- 🎯 **Selection**: Select, move (drag, or arrow keys), restyle and delete annotations
 - 📝 **Edit existing text**: click a line of text, retype it, and the original is *removed* from the PDF (not just covered)
 - 🔍 **OCR for scanned pages**: recognizes text in the browser (Tesseract.js) so scans become searchable and editable; exported PDFs get an invisible text layer
-- ⌨️ **Keyboard Shortcuts**: Delete, Undo (Ctrl+Z), Redo (Ctrl+Y)
+- ⌨️ **Keyboard Shortcuts**: Delete, Undo (Ctrl+Z), Redo (Ctrl+Y), arrow-key nudging
 
 ## Architecture
 
@@ -28,11 +28,13 @@ src/
 │   ├── usePDF.js           # Document, page and zoom state
 │   ├── useAnnotations.js   # Annotations, selection and undo/redo (wraps the reducer)
 │   ├── useStyleEditing.js  # Style controls: defaults for new shapes, or the selected annotation
+│   ├── useKeyboardShortcuts.js # Delete, undo/redo, arrow-key nudging
 │   ├── useOCR.js           # OCR state, progress and results per page
 │   └── usePageLines.js     # Editable text lines of the current page (native or OCR)
 ├── utils/              # Utility functions
 │   ├── annotationsReducer.js # Pure reducer: annotations + selection + history in one state
 │   ├── annotationStyle.js    # Which style controls apply to which annotation, and the patch each makes
+│   ├── annotationMove.js     # Which annotations can move, and how each type moves
 │   ├── geometry.js         # Hit testing, path simplification, arrow geometry
 │   ├── annotations.js      # Builds annotation objects from gestures
 │   ├── pdf.js              # Loading + cancellable off-screen page rendering
@@ -121,6 +123,8 @@ This is required by [MuPDF.js](https://github.com/ArtifexSoftware/mupdf.js), whi
 
 ### Known limitations
 
+- Annotations can be moved but not yet resized, and text edits can't be moved at all (each is tied to the line of original text it replaced).
+
 - Text editing is per line: no paragraph reflow, and rotated, skewed, mirrored or upside-down text isn't editable yet (it is left alone, and the app says why). Images can't be edited.
 - Replacement text uses a similar built-in font, so it can differ slightly from the original typeface.
 - On scans, edits paint over the old text with the sampled paper colour, which is invisible on plain backgrounds but can show on textured ones.
@@ -161,6 +165,7 @@ npm run lint
 Tests live in `tests/` and run in Node with [Vitest](https://vitest.dev):
 
 - `annotationsReducer`, `useAnnotations`: the history/selection state machine (including merging a slider drag into one undo step), and the React hook around it (run in jsdom).
+- `annotationMove`, `useKeyboardShortcuts`, `Canvas.move`: how each annotation type moves; the shortcut hook; and the real `Canvas` component driven by synthetic pointer events (PDF rendering mocked) to check click-vs-drag, zoom, cancel, and the live preview.
 - `annotationStyle`, `useStyleEditing`: which controls apply to which annotation, and restyling a selection end to end with the real hooks.
 - `geometry`, `annotations`: hit testing, path simplification, how drags become shapes.
 - `textLines`: grouping pdf.js text runs into editable lines (pdf.js is stubbed, as it needs a browser).
@@ -177,7 +182,7 @@ CI (`.github/workflows/ci.yml`) runs lint, tests and the production build on Nod
 (Editing text: choose **Edit text**, click a line, type, press Enter. Scanned pages: use the banner or the **Scanned pages (OCR)** panel first.)
 
 1. **Upload PDF**: Click or drag-and-drop a PDF file
-2. **Select Tool**: Choose from select, text, draw, highlight, rectangle, circle, or arrow
+2. **Select Tool**: Choose from select, text, draw, highlight, rectangle, circle, or arrow. With the Select tool, click an annotation to select it and drag to move it
 3. **Customize Style**: Adjust color, stroke width, font size, and opacity in the properties panel. Select an annotation first to restyle it instead of changing the defaults for new ones
 4. **Draw/Annotate**: Use the selected tool on the PDF canvas
 5. **Export**: Download as image or PDF with annotations
@@ -186,4 +191,6 @@ CI (`.github/workflows/ci.yml`) runs lint, tests and the production build on Nod
 
 - `Delete/Backspace`: Delete selected annotation
 - `Ctrl+Z`: Undo last action
-- `Ctrl+Y`: Redo last undone action
+- `Ctrl+Y` (or `Ctrl+Shift+Z`): Redo last undone action
+- `Arrow keys`: Nudge the selected annotation by 1 unit (`Shift`: 10). Holding a key is a single undo step
+- `Esc`: Abandon a drag in progress (the annotation stays where it was)

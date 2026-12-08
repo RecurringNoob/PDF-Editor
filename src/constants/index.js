@@ -79,6 +79,13 @@ export const HIGHLIGHT_ALPHA = 0.3;
 /** Drags shorter than this (page units) are treated as accidental clicks. */
 export const MIN_SHAPE_SIZE = 3;
 
+/** On-screen distance (px) the pointer must travel before a click becomes a drag-to-move. */
+export const DRAG_START_DISTANCE = 4;
+
+/** Arrow-key nudge of the selected annotation, in page units (Shift = large). */
+export const NUDGE_STEP = 1;
+export const NUDGE_STEP_LARGE = 10;
+
 export const FREEHAND = {
   /** Minimum on-screen distance (px) between recorded points. */
   MIN_POINT_DISTANCE: 1.5,

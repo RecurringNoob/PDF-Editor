@@ -223,3 +223,45 @@ describe('coalescing (one undo step for a whole slider drag)', () => {
     expect(s.future).toEqual([]);
   });
 });
+
+describe('move', () => {
+  const rect = (id) => ann(id, { x: 10, y: 20, width: 5, height: 5 });
+  const base = () => run([add(rect(1)), add(rect(2))]);
+  const move = (id, dx, dy, extra) => ({ type: 'move', id, dx, dy, ...extra });
+
+  it('moves one annotation by a relative amount and records history', () => {
+    const s = reduce(base(), move(1, 5, -3));
+    expect(s.present[0]).toMatchObject({ x: 15, y: 17 });
+    expect(s.present[1]).toMatchObject({ x: 10, y: 20 }); // the other is untouched
+    expect(reduce(s, { type: 'undo' }).present[0]).toMatchObject({ x: 10, y: 20 });
+  });
+
+  it('applies to the CURRENT position, so back-to-back moves add up', () => {
+    // Two moves dispatched before React re-renders: absolute positions computed by the
+    // caller from a stale copy would make the second overwrite the first
+    const s = run([move(1, 5, 0), move(1, 5, 0), move(1, 5, 0)], base());
+    expect(s.present[0].x).toBe(25);
+  });
+
+  it('does nothing for a text edit, an unknown id, or a zero move (no history entry)', () => {
+    const withEdit = run([add(ann(3, { type: 'textedit', x: 1, y: 1 }))], base());
+    expect(reduce(withEdit, move(3, 5, 5))).toBe(withEdit);
+    const s = base();
+    expect(reduce(s, move(99, 5, 5))).toBe(s);
+    expect(reduce(s, move(1, 0, 0))).toBe(s);
+  });
+
+  it('a held-down arrow key (same coalesce key) is one undo step', () => {
+    const T = 5_000;
+    const s = run([1, 2, 3, 4, 5].map((i) => move(1, 1, 0, { coalesce: 'nudge:1', at: T + i * 30 })), base());
+    expect(s.present[0].x).toBe(15);
+    expect(s.past).toHaveLength(3); // two adds + ONE step for all five nudges
+    expect(reduce(s, { type: 'undo' }).present[0].x).toBe(10);
+  });
+
+  it('moves a freehand stroke and an arrow consistently', () => {
+    const stroke = { id: 5, page: 1, type: 'draw', path: [{ x: 0, y: 0 }, { x: 4, y: 4 }] };
+    const s = reduce(run([add(stroke)]), move(5, 2, 2));
+    expect(s.present[0].path).toEqual([{ x: 2, y: 2 }, { x: 6, y: 6 }]);
+  });
+});

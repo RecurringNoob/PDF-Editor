@@ -137,4 +137,28 @@ describe('useAnnotations', () => {
     act(() => result.current.undo()); // the add
     expect(result.current.annotations).toEqual([]);
   });
+
+  it('moveAnnotation: several moves before a re-render all take effect', () => {
+    const { result } = renderHook(useAnnotations, 1);
+    let id;
+    act(() => { id = result.current.addAnnotation({ type: 'rectangle', x: 0, y: 0, width: 10, height: 10 }); });
+    // e.g. a held arrow key: events can arrive faster than React re-renders
+    act(() => {
+      result.current.moveAnnotation(id, 1, 0);
+      result.current.moveAnnotation(id, 1, 0);
+      result.current.moveAnnotation(id, 1, 0);
+    });
+    expect(result.current.annotations[0].x).toBe(3);
+  });
+
+  it('exposes the selected annotation object', () => {
+    const { result } = renderHook(useAnnotations, 1);
+    expect(result.current.selectedAnnotation).toBeNull();
+    let id;
+    act(() => { id = result.current.addAnnotation(shape); });
+    act(() => result.current.selectAnnotation(id));
+    expect(result.current.selectedAnnotation).toBe(result.current.annotations[0]);
+    act(() => result.current.deleteSelected());
+    expect(result.current.selectedAnnotation).toBeNull();
+  });
 });
