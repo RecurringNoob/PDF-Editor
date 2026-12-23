@@ -34,6 +34,6 @@ describe('Unicode export', () => {
       loadUnicodeFont: async () => fs.readFileSync('node_modules/dejavu-fonts-ttf/ttf/DejaVuSans.ttf'),
     });
     expect(warnings).toEqual([]);
-    fs.writeFileSync('/tmp/u.pdf', bytes);
+    expect(bytes.length).toBeGreaterThan(1000);
   });
 });
