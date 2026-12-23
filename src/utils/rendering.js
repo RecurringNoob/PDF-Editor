@@ -1,3 +1,4 @@
+import { getHandles } from './annotationResize';
 import { FONT_FAMILY, HIGHLIGHT_ALPHA } from '../constants';
 import { drawArrow, fontCss } from './geometry';
 
@@ -23,9 +24,24 @@ export const renderDraft = (canvas, annotation, pixelScale) => {
  * Draw annotations with whatever transform the context currently has.
  * Used directly by the PNG exporter, which sets its own transform.
  */
+const drawHandles = (ctx, annotation) => {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 1.5;
+  for (const { x, y } of getHandles(annotation)) {
+    ctx.fillRect(x - 4, y - 4, 8, 8);
+    ctx.strokeRect(x - 4, y - 4, 8, 8);
+  }
+  ctx.restore();
+};
+
 export const drawAnnotations = (ctx, annotations, selectedId = null) => {
   for (const annotation of annotations) {
     drawAnnotation(ctx, annotation, annotation.id === selectedId);
+    if (annotation.id === selectedId) drawHandles(ctx, annotation);
   }
 };
 

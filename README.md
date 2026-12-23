@@ -10,7 +10,7 @@ Edit, annotate and OCR PDFs entirely in the browser. No server, no uploads.
 - **Vector export:** annotations are written as vector graphics and real text, respecting page rotation and crop boxes. Pages are never flattened to images.
 - **Private OCR:** Tesseract.js runs in a Web Worker with self-hosted assets and adds a searchable text layer.
 - **Predictable state:** one pure reducer drives annotations, selection and undo/redo.
-- **Tested:** 202 Vitest tests, several of which run the real pdf.js, pdf-lib and MuPDF, checked in CI on Node 20 and 22.
+- **Tested:** Vitest tests, several of which run the real pdf.js, pdf-lib and MuPDF, checked in CI on Node 20 and 22.
 
 **Stack:** React 19, Vite, Tailwind CSS, pdf.js, pdf-lib, MuPDF.js, Tesseract.js
 
@@ -135,14 +135,14 @@ This is required by [MuPDF.js](https://github.com/ArtifexSoftware/mupdf.js), whi
 
 ### Known limitations
 
-- Annotations can be moved but not yet resized, and text edits can't be moved at all (each is tied to the line of original text it replaced).
+- Rectangles, highlights, circles and arrows can be resized (text and freehand strokes cannot), and text edits can't be moved at all (each is tied to the line of original text it replaced).
 
 - Text editing is per line: no paragraph reflow, and rotated, skewed, mirrored or upside-down text isn't editable yet (it is left alone, and the app says why). Images can't be edited.
 - Replacement text uses a similar built-in font, so it can differ slightly from the original typeface.
 - On scans, edits paint over the old text with the sampled paper colour, which is invisible on plain backgrounds but can show on textured ones.
 - OCR quality depends on scan quality (aim for 300 dpi) and language; handwriting is not supported. Review recognized text before relying on it.
 - The MuPDF WASM (~10 MB) loads only the first time a PDF with edited text is exported; Tesseract's runtime loads on first OCR.
-- Text in exported PDFs (annotations, edits, OCR layer) supports Latin characters only; other
+- Exported text falls back to an embedded DejaVu Sans for characters the built-in fonts lack (such as Cyrillic, Greek and ₹). The fallback is always regular sans. Scripts it does not cover, such as Devanagari and Chinese, are replaced with `?` with a warning.
   characters are replaced with `?` and the app shows a warning. Embedding a Unicode font
   (via `@pdf-lib/fontkit`) would lift this.
 - Password-protected PDFs are not supported.

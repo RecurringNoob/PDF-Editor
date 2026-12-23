@@ -99,7 +99,7 @@ export const buildAnnotatedPdf = async (
   originalBytes,
   annotations,
   getViewportTransform,
-  { ocrPages = {}, removedIds = new Set() } = {}
+  { ocrPages = {}, removedIds = new Set(), loadUnicodeFont } = {}
 ) => {
   const {
     PDFDocument, StandardFonts, rgb, LineCapStyle, LineJoinStyle,
@@ -129,20 +129,36 @@ export const buildAnnotatedPdf = async (
     glyphSets.set(key, new Set(font.getCharacterSet()));
   };
   let replacedGlyphs = 0;
-  const encodable = (spec, text) => {
-    const set = glyphSets.get(fontKey(spec));
+  let unicode = null; // { font, set }, embedded only if some text needs it
+  const covers = (set, text) => [...text].every((ch) => set.has(ch.codePointAt(0)));
+  /** The font to draw `text` with, and the text with anything it lacks replaced. */
+  const pick = (spec, text) => {
+    let font = fonts.get(fontKey(spec));
+    let set = glyphSets.get(fontKey(spec));
+    if (unicode && !covers(set, text)) ({ font, set } = unicode);
     let out = '';
     for (const ch of text) {
       if (set.has(ch.codePointAt(0))) out += ch;
       else { out += '?'; replacedGlyphs++; }
     }
-    return out;
+    return { font, text: out };
   };
 
   const needsFont = annotations.some((a) => a.type === 'text' || a.type === 'textedit');
   const hasOcr = Object.keys(ocrPages).length > 0;
   if (needsFont || hasOcr) await ensureFont({ family: 'sans' });
   for (const a of annotations) if (a.type === 'textedit') await ensureFont(a);
+
+  const allText = [
+    ...annotations.filter((a) => a.type === 'text' || a.type === 'textedit').map((a) => a.text),
+    ...Object.values(ocrPages).flatMap((p) => p.lines.flatMap((l) => l.words.map((w) => w.text))),
+  ].join('');
+  if (loadUnicodeFont && allText && !covers(glyphSets.get(fontKey({ family: 'sans' })), allText)) {
+    const { default: fontkit } = await import('@pdf-lib/fontkit');
+    doc.registerFontkit(fontkit);
+    const font = await doc.embedFont(await loadUnicodeFont(), { subset: true });
+    unicode = { font, set: new Set(font.getCharacterSet()) };
+  }
 
   /** Draw text whose baseline starts at (x, baseline) in the y-down page frame. */
   const drawTextAt = (page, spec, text, x, baseline, { color, opacity = 1, invisible = false, squeeze } = {}) => {
@@ -152,9 +168,8 @@ export const buildAnnotatedPdf = async (
     // Flip y locally so the text is upright inside our y-down frame.
     ops.push(concatTransformationMatrix(1, 0, 0, -1, x, baseline));
     page.pushOperators(...ops);
-    page.drawText(encodable(spec, text), {
-      x: 0, y: 0, size: spec.fontSize, font: fonts.get(fontKey(spec)), color, opacity,
-    });
+    const chosen = pick(spec, text);
+    page.drawText(chosen.text, { x: 0, y: 0, size: spec.fontSize, font: chosen.font, color, opacity });
     page.pushOperators(popGraphicsState());
   };
 
@@ -223,8 +238,9 @@ export const buildAnnotatedPdf = async (
         const boxW = word.x1 - word.x0;
         const boxH = word.y1 - word.y0;
         const size = Math.max(4, boxH * 0.85);
-        const font = fonts.get(fontKey(spec));
-        const text = encodable(spec, word.text);
+        const before = replacedGlyphs; // drawTextAt counts them; don't count twice
+        const { font, text } = pick(spec, word.text);
+        replacedGlyphs = before;
         const natural = font.widthOfTextAtSize(text, size);
         if (!text || !natural || boxW <= 0) continue;
         drawTextAt(page, { ...spec, fontSize: size }, word.text, word.x0, word.y1 - boxH * 0.2, {
@@ -269,11 +285,18 @@ export const buildAnnotatedPdf = async (
   if (replacedGlyphs > 0) {
     warnings.push(
       `${replacedGlyphs} character${replacedGlyphs === 1 ? '' : 's'} could not be embedded ` +
-      '(only Latin characters are supported in exported PDFs) and were replaced with "?".'
+      '(the export font does not include them) and were replaced with "?".'
     );
   }
 
   return { bytes: await doc.save(), warnings };
+};
+
+const loadUnicodeFont = async () => {
+  const { default: url } = await import('dejavu-fonts-ttf/ttf/DejaVuSans.ttf?url');
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('could not load the Unicode font');
+  return response.arrayBuffer();
 };
 
 /**
@@ -312,7 +335,7 @@ export const exportAnnotatedPDF = async ({ pdfDoc, annotations, ocrResults = {},
       const page = await pdfDoc.getPage(pageNumber);
       return page.getViewport({ scale: 1 }).transform;
     },
-    { ocrPages: ocrResults, removedIds }
+    { ocrPages: ocrResults, removedIds, loadUnicodeFont }
   );
   warnings.push(...built.warnings);
 

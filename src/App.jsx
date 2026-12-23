@@ -237,6 +237,7 @@ const App = () => {
           onAnnotationCreate={addAnnotation}
           onAnnotationUpdate={editText}
           onAnnotationMove={moveAnnotation}
+          onAnnotationResize={updateAnnotation}
           onNotice={setNotice}
           lines={pageLines.lines}
           emptyReason={pageLines.emptyReason}

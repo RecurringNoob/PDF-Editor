@@ -2,6 +2,7 @@ import React, {
   useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState,
 } from 'react';
 import { Upload } from 'lucide-react';
+import { findHandle, resizePatch } from '../../utils/annotationResize';
 import { createSampleFile } from '../../utils/sample';
 import {
   TOOLS, HIT_DETECTION_TOLERANCE, FREEHAND, FONT_FAMILIES, DRAG_START_DISTANCE,
@@ -39,6 +40,7 @@ const Canvas = ({
   onAnnotationCreate,
   onAnnotationUpdate,
   onAnnotationMove,
+  onAnnotationResize,
   onNotice,
   lines,
   emptyReason,
@@ -150,7 +152,9 @@ const Canvas = ({
     const move = moveRef.current;
     if (move?.moved) {
       // Preview of the annotation at its dragged position, still showing as selected
-      const moved = translateAnnotation(move.original, move.dx, move.dy);
+      const moved = move.handle
+        ? { ...move.original, ...resizePatch(move.original, move.handle, move.dx, move.dy) }
+        : translateAnnotation(move.original, move.dx, move.dy);
       renderAnnotations(canvas, [moved], { pixelScale: layout.outputScale, selectedId: moved.id });
       return;
     }
@@ -251,6 +255,18 @@ const Canvas = ({
     }
 
     if (currentTool === 'select') {
+      // Handles of the selected annotation take priority over whatever is under them
+      const selected = visibleAnnotations.find((a) => a.id === selectedAnnotationId);
+      const handle = findHandle(selected, point.x, point.y, tolerance);
+      if (handle) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        moveRef.current = {
+          id: selected.id, original: selected, handle: handle.id, start: point,
+          pointerId: e.pointerId, dx: 0, dy: 0, moved: false,
+        };
+        return;
+      }
+
       let hit = null;
       for (let i = visibleAnnotations.length - 1; i >= 0 && !hit; i--) {
         if (isPointInAnnotation(point.x, point.y, visibleAnnotations[i], tolerance)) {
@@ -353,7 +369,14 @@ const Canvas = ({
     }
     if (commit && move.moved) {
       const end = getPagePoint(e, e.currentTarget, layout.scale);
-      onAnnotationMove?.(move.id, end.x - move.start.x, end.y - move.start.y);
+      const dx = end.x - move.start.x;
+      const dy = end.y - move.start.y;
+      if (move.handle) {
+        const patch = resizePatch(move.original, move.handle, dx, dy);
+        if (patch) onAnnotationResize?.(move.id, patch);
+      } else {
+        onAnnotationMove?.(move.id, dx, dy);
+      }
     }
     return true;
   };
