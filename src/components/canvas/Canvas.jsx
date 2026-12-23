@@ -2,6 +2,7 @@ import React, {
   useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState,
 } from 'react';
 import { Upload } from 'lucide-react';
+import { createSampleFile } from '../../utils/sample';
 import {
   TOOLS, HIT_DETECTION_TOLERANCE, FREEHAND, FONT_FAMILIES, DRAG_START_DISTANCE,
 } from '../../constants';
@@ -434,6 +435,20 @@ const Canvas = ({
           <button className="px-6 py-2 bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors">
             Select File
           </button>
+          <button
+            className="block mx-auto mt-3 text-sm text-blue-400 hover:text-blue-300 underline"
+            onClick={async (e) => {
+              e.stopPropagation(); // the surrounding box opens the file picker
+              try {
+                onFileUpload(await createSampleFile());
+              } catch (err) {
+                onError(`Could not create the sample: ${err.message}`);
+              }
+            }}
+          >
+            Try a sample PDF
+          </button>
+          <p className="mt-6 text-xs text-gray-500">Your file stays on your device. Nothing is uploaded.</p>
           <input
             ref={fileInputRef}
             type="file"

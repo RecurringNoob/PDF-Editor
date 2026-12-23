@@ -20,6 +20,14 @@ const Header = ({
       </div>
 
       <div className="flex items-center space-x-4">
+        <a
+          href="https://github.com/RecurringNoob/PDF-Editor"
+          target="_blank"
+          rel="noreferrer"
+          className="text-sm text-gray-400 hover:text-white"
+        >
+          Source
+        </a>
         <div className="bg-gray-700 rounded-lg p-1 flex items-center space-x-1">
           <button 
             onClick={() => onZoomOut()}

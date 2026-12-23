@@ -1,6 +1,18 @@
 # PDF Editor
 
-A professional, modular PDF editor built with React that allows users to view, annotate, and export PDF documents with various drawing tools.
+Edit, annotate and OCR PDFs entirely in the browser. No server, no uploads.
+
+**[Live demo](https://recurringnoob.github.io/PDF-Editor/)** (click “Try a sample PDF”)
+
+## Engineering highlights
+
+- **Real text removal:** edited lines are deleted from the PDF content with MuPDF (WASM), not hidden under a white box.
+- **Vector export:** annotations are written as vector graphics and real text, respecting page rotation and crop boxes. Pages are never flattened to images.
+- **Private OCR:** Tesseract.js runs in a Web Worker with self-hosted assets and adds a searchable text layer.
+- **Predictable state:** one pure reducer drives annotations, selection and undo/redo.
+- **Tested:** 202 Vitest tests, several of which run the real pdf.js, pdf-lib and MuPDF, checked in CI on Node 20 and 22.
+
+**Stack:** React 19, Vite, Tailwind CSS, pdf.js, pdf-lib, MuPDF.js, Tesseract.js
 
 ## Features
 
